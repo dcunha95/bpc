@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "BinPackingConflicts: branch-cut-and-price for the bin packing problem with conflicts"
+authors:
+  - family-names: Araujo
+    given-names: Daniel
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/dcunha95/bpc"
+keywords:
+  - bin packing with conflicts
+  - branch-cut-and-price
+  - column generation
+  - subset-row cuts
+  - Julia

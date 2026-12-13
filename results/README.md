@@ -22,11 +22,12 @@ A run writes to `results/<instance folder>_<solver>/` (or to `--out`):
 |---|---|
 | `instance`, `items`, `conflicts` | instance name and size |
 | `bins`, `lower_bound` | number of bins of the best solution, and lower bound |
-| `status` | `optimal`, `time_limit` or `incomplete` |
+| `status` | `optimal`, `time_limit`, `node_limit`, `incomplete`, or `error` if the solve threw an error (see its log) |
 | `time`, `nodes` | solving time (s) and nodes processed |
 | `columns`, `cuts`, `cg_iterations` | columns generated, subset-row cuts added and column generation iterations, over all nodes |
 | `root_lp_no_cuts`, `root_time_no_cuts`, `root_columns_no_cuts`, `root_iterations_no_cuts` | at the root, when column generation first converges, before cuts: LP value, time, columns and iterations |
-| `root_lp`, `root_lower_bound`, `root_time`, `root_cuts`, `root_cut_rounds` | at the end of the root: LP value, lower bound, time, cuts and rounds of cuts |
+| `root_lp`, `root_lower_bound`, `root_upper_bound`, `root_time`, `root_cuts`, `root_cut_rounds` | at the end of the root: LP value, lower bound, bins of the best solution, time, cuts and rounds of cuts |
+| `root_heuristic_bins` | bins of the best solution found by the heuristics before column generation at the root |
 | `feasible` | whether the solution passed `verify_solution` |
 | `solver`, `threads` | LP solver and number of Julia threads |
 

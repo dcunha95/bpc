@@ -12,8 +12,14 @@ items in conflict share a bin.
 - **Master problem**: set covering over the feasible bins, solved by column
   generation with any LP solver supported by JuMP (CPLEX, Gurobi, HiGHS, ...).
 - **Pricing**: a labelling algorithm for the knapsack problem with conflicts.
-  Labels are extended in item order, one bucket per last item, with a dominance
-  rule that accounts for the subset-row cuts. The extensions run in parallel
+  Labels are extended in decreasing order of π/w, one bucket per last item,
+  with a dominance rule that accounts for the subset-row cuts. Each pricing
+  returns at most `max_columns` columns (by default, the number of items), the
+  cheapest, so a label is extended only if a completion bound (a fractional
+  knapsack over the items that can still join the bin) shows that it may lead
+  to one of them; the minimum reduced cost stays exact. A heuristic pricing,
+  which keeps only the 30 cheapest labels per bucket, runs first; the exact
+  pricing runs when it finds no new column. The extensions run in parallel
   threads and give the same result for any number of threads. The pricing can
   also be solved as a MIP, to check the labelling (`pricing = :mip`).
 - **Cuts**: subset-row inequalities on triplets of items (Jepsen et al., 2008),
@@ -25,7 +31,14 @@ items in conflict share a bin.
   "together" value is fractional. The "same bin" child merges the two items,
   and the "different bins" child adds a conflict between them, so the pricing
   problem keeps its structure in every node.
-- **Heuristic**: first-fit decreasing, respecting the conflicts, at each node.
+- **Heuristics**: at the root, a constructive heuristic
+  (`heuristic_solution`): the best of first-fit decreasing, first fit by
+  surrogate weights that add the number of conflicts of each item, a
+  DSatur-like rule (Brélaz, 1979) and randomized best-fit restarts, improved
+  by a local search that empties bins. At each node: first-fit decreasing, and
+  the rounding of the LP solution. Optionally (`root_mip_time`), the
+  restricted master heuristic (Joncour et al., 2010) solves the master of the
+  root over its columns as a MIP, for a solution better than the best known.
 
 ## Installation
 
@@ -88,14 +101,22 @@ verify_solution(instance, result.bins)                   # violations; empty if 
 ```
 
 `solve_bpc` returns a `BPCResult` with the bins, the lower bound, the status
-(`:optimal`, `:time_limit` or `:incomplete`), the number of nodes, columns and
-cuts, and statistics of the root node. Its keyword arguments set the log
-(`log_io`, `verbose`), the time limit, the pricing method and the cuts; see
-`?solve_bpc`. `optimizer` accepts anything that JuMP's `Model` accepts; to use
+(`:optimal`, `:time_limit`, `:node_limit` or `:incomplete`), the number of
+nodes, columns and cuts, and statistics of the root node. Its keyword
+arguments set the log (`log_io`, `verbose`), the time and node limits, the
+pricing, the cuts and the heuristics; see `?solve_bpc`. `optimizer` accepts anything that JuMP's `Model` accepts; to use
 one solver environment for all the LPs, pass a closure:
 `env = CPLEX.Env(); solve_bpc(instance; optimizer=() -> CPLEX.Optimizer(env))`.
 An instance can also be built directly, as
 `Instance(name, weights, capacity, conflicts)` with conflicts such as `[[1, 2], [2, 5]]`.
+
+For a good solution fast:
+
+```julia
+bins = heuristic_solution(instance)   # milliseconds, no LP solver
+result = solve_bpc(instance; optimizer=CPLEX.Optimizer, node_limit=1, root_mip_time=10)
+result.number_of_bins, result.lower_bound  # solution and lower bound of the root
+```
 
 The log has a line per node (`verbose = 2` and `3` add the bounds, column
 generation rounds and cuts of each node):
@@ -103,13 +124,13 @@ generation rounds and cuts of each node):
 ```
 Branch-cut-and-price for Instance("BPWC_0_6_8": 60 items, capacity 10000, 1062 conflicts), labeling pricing, 1 thread(s)
    node  depth  items  node LB | global LB     UB |  columns   cuts      time  result
-      1      0     60       12 |        12     19 |      623     36      0.09  branch on items 45 and 55
-      2      1     59       12 |        12     18 |      190     32      0.41  branch on items 20 and 42
-      4      2     58       12 |        12     18 |      226     36      0.44  branch on items 8 and 17
+      1      0     60       12 |        12     15 |      597     35      0.04  branch on items 45 and 55
+      2      1     59       12 |        12     15 |      202     32      0.30  branch on items 20 and 42
+      4      2     58       12 |        12     15 |      230     35      0.32  branch on items 8 and 17
 ...
-     53      3     60       13 |        12     13 |      185     20      1.09  pruned by bound
-     55      5     59       13 |        13     13 |      200     30      1.11  pruned by bound
-optimal: 13 bins, lower bound 13, 39 nodes, 1.11 s
+     27      3     60       13 |        12     13 |      230     20      0.62  pruned by bound
+     29      5     59       13 |        13     13 |      200     29      0.63  pruned by bound
+optimal: 13 bins, lower bound 13, 26 nodes, 0.63 s
 ```
 
 ## Repository layout
@@ -135,6 +156,8 @@ MIT License, see [LICENSE](LICENSE). To cite this software, see
 
 ## References
 
+- Brélaz, D. (1979). New methods to color the vertices of a graph.
+  *Communications of the ACM*, 22(4), 251–256.
 - Elhedhli, S., Li, L., Gzara, M., Naoum-Sawaya, J. (2011). A branch-and-price
   algorithm for the bin packing problem with conflicts. *INFORMS Journal on
   Computing*, 23(3), 404–415.
@@ -147,6 +170,9 @@ MIT License, see [LICENSE](LICENSE). To cite this software, see
 - Jepsen, M., Petersen, B., Spoorendonk, S., Pisinger, D. (2008). Subset-row
   inequalities applied to the vehicle-routing problem with time windows.
   *Operations Research*, 56(2), 497–511.
+- Joncour, C., Michel, S., Sadykov, R., Sverdlov, D., Vanderbeck, F. (2010).
+  Column generation based primal heuristics. *Electronic Notes in Discrete
+  Mathematics*, 36, 695–702.
 - Martello, S., Toth, P. (1990). Lower bounds and reduction procedures for the
   bin packing problem. *Discrete Applied Mathematics*, 28(1), 59–70.
 - Muritiba, A. E. F., Iori, M., Malaguti, E., Toth, P. (2010). Algorithms for

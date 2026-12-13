@@ -12,33 +12,25 @@ usage: julia --project=scripts [-t auto] scripts/solve.jl INSTANCE [options]
 Solve a bin packing with conflicts instance by branch-cut-and-price.
 
 options:
-  --solver NAME         LP solver: cplex (default), gurobi or highs
-  --time-limit SEC      time limit in seconds (default 600)
-  --verbose LEVEL       log level, 0 to 3 (default 1)
-  --log FILE            write the log to FILE instead of the terminal
-  --pricing METHOD      pricing by labeling (default) or mip
-  --cut-rounds N        rounds of subset-row cuts per node (default 10; 0 for none)
-  --cuts-per-round N    cuts added per round (default 10)
-  --max-iter N          column generation iterations of a node before branching (default 10000)
-"""
+  --solver NAME           LP solver: cplex (default), gurobi or highs
+  --verbose LEVEL         log level, 0 to 3 (default 1)
+  --log FILE              write the log to FILE instead of the terminal
+""" * SOLVE_USAGE
 
-args, options = parse_args(ARGS, Dict{String,Any}(
-    "solver" => "cplex", "time-limit" => 600.0, "verbose" => 1, "log" => "", "pricing" => "labeling",
-    "cut-rounds" => 10, "cuts-per-round" => 10, "max-iter" => 10_000))
+args, options = parse_args(ARGS, merge(Dict{String,Any}("solver" => "cplex", "verbose" => 1, "log" => ""),
+    SOLVE_DEFAULTS))
 if options["help"] || length(args) != 1
     print(USAGE)
     exit(options["help"] ? 0 : 1)
 end
-options["pricing"] in ("labeling", "mip") || abort("--pricing must be labeling or mip")
+settings = solve_keywords(options)
 
 optimizer = load_optimizer(options["solver"])
 instance = read_instance(args[1])
 println("$(instance), solver: $(options["solver"]), threads: $(Threads.nthreads())")
 
 log_io = isempty(options["log"]) ? stdout : open(options["log"], "w")
-result = solve_bpc(instance; optimizer=optimizer, log_io=log_io, time_limit=options["time-limit"],
-    verbose=options["verbose"], pricing=Symbol(options["pricing"]), cut_rounds=options["cut-rounds"],
-    cuts_per_round=options["cuts-per-round"], max_iter=options["max-iter"])
+result = solve_bpc(instance; optimizer=optimizer, log_io=log_io, verbose=options["verbose"], settings...)
 log_io === stdout || close(log_io)
 
 println()

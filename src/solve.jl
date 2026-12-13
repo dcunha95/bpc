@@ -7,39 +7,51 @@ Solve a bin packing problem with conflicts by branch-cut-and-price; see
 [`BPCResult`](@ref) for the result.
 
 # Keyword arguments
-- `optimizer`: JuMP optimizer for the LP master problems (and for the pricing
-  MIPs with `pricing = :mip`), such as `CPLEX.Optimizer`, `Gurobi.Optimizer`,
-  `HiGHS.Optimizer`, a closure such as `() -> CPLEX.Optimizer(env)` that shares
-  one solver environment, or an `optimizer_with_attributes(...)`.
+- `optimizer`: JuMP optimizer for the LP master problems (and for the MIPs of
+  the restricted master heuristic and of `pricing = :mip`), such as
+  `CPLEX.Optimizer`, `Gurobi.Optimizer`, `HiGHS.Optimizer`, a closure such as
+  `() -> CPLEX.Optimizer(env)` that shares one solver environment, or an
+  `optimizer_with_attributes(...)`.
 - `log_io::IO = stdout`: where the log is written.
 - `verbose::Integer = 1`: log level. 0 writes nothing; 1 a line per node and a
-  summary; 2 adds the bounds, column generation rounds and cuts of each node;
-  3 adds every column generation iteration.
+  summary; 2 adds the bounds, column generation rounds, cuts and solutions of
+  each node; 3 adds every column generation iteration.
 - `time_limit::Real = Inf`: time limit in seconds.
+- `node_limit::Real = Inf`: nodes processed after which the search stops; with
+  `node_limit = 1`, the result is the solution and lower bound of the root.
 - `epsilon::Real = 1e-4`: tolerance for reduced costs, fractional values, cut
   violations and the rounding of bounds.
 - `max_iter::Integer = 10_000`: column generation iterations after which a
   node is branched on with its current LP solution and Farley's bound.
-- `run_ffd::Bool = true`: start each node from the first-fit-decreasing
-  heuristic, rather than from one bin per item.
-- `pricing::Symbol = :labeling`: pricing algorithm, `:labeling` or `:mip`
+- `max_columns::Integer = 0`: columns added to the master per pricing, the
+  cheapest; 0 means the number of items of the node.
+- `heuristic_pricing::Integer = 30`: labels kept per bucket by the heuristic
+  pricing, which runs before the exact pricing; 0 turns it off.
+- `pricing::Symbol = :labeling`: exact pricing algorithm, `:labeling` or `:mip`
   (a MIP solved by `optimizer`, to check the labelling).
 - `cut_rounds::Integer = 10`, `cuts_per_round::Integer = 10`: rounds of
   subset-row cuts per node and cuts per round; 0 disables the cuts.
+- `run_ffd::Bool = true`: start each node from the first-fit-decreasing
+  heuristic, rather than from one bin per item.
+- `root_heuristic::Bool = true`: run [`heuristic_solution`](@ref) at the root,
+  with `heuristic_restarts::Integer = 200` random restarts.
+- `rounding::Bool = true`: round the LP solution of each node into a solution.
+- `root_mip_time::Real = 0`: time limit in seconds of the restricted master
+  heuristic at the root: the master over its columns, solved as a MIP by
+  `optimizer` for a solution better than the best known; 0 turns it off. It
+  improves the solution of a root-only solve (`node_limit = 1`), but rarely
+  pays when the search goes on, since the rounding at each node finds good
+  solutions too.
 """
-function solve_bpc(instance::Instance; optimizer, log_io::IO=stdout, verbose::Integer=1,
-                   time_limit::Real=Inf, epsilon::Real=1e-4, max_iter::Integer=10_000,
-                   run_ffd::Bool=true, pricing::Symbol=:labeling, cut_rounds::Integer=10,
-                   cuts_per_round::Integer=10)
+function solve_bpc(instance::Instance; optimizer, log_io::IO=stdout, time_limit::Real=Inf, kwargs...)
     check_instance(instance)
-    pricing in (:labeling, :mip) || throw(ArgumentError("pricing must be :labeling or :mip, not :$(pricing)"))
     time_limit >= 0 || throw(ArgumentError("time_limit must be nonnegative"))
-    max_iter >= 1 || throw(ArgumentError("max_iter must be positive"))
-    cut_rounds >= 0 && cuts_per_round >= 0 || throw(ArgumentError("cut_rounds and cuts_per_round must be nonnegative"))
+    for name in keys(kwargs)
+        name in SOLVE_KEYWORDS || throw(ArgumentError("unknown keyword argument $(name)"))
+    end
     start = time()
-    opt = Options(optimizer, log_io, verbose, epsilon, max_iter, run_ffd, pricing, cut_rounds, cuts_per_round,
-        start, start + time_limit)
-    return search(instance, opt)
+    opt = Options(; optimizer=optimizer, io=log_io, start=start, deadline=start + time_limit, kwargs...)
+    return search(instance, check_options(opt))
 end
 
 function check_instance(inst::Instance)
@@ -90,6 +102,10 @@ function search(inst::Instance, opt::Options)
             status = :time_limit
             break
         end
+        if stats.nodes >= opt.node_limit
+            status = :node_limit
+            break
+        end
         _, position = findmin(node -> node.priority, tree.open)
         node = popat!(tree.open, position)
         node.lower_bound >= tree.upper_bound && continue
@@ -106,14 +122,15 @@ function search(inst::Instance, opt::Options)
     bins = sort!([sort(bin) for bin in tree.incumbent]; by=first)
     result = BPCResult(bins, tree.upper_bound, lower_bound, status, elapsed(opt), stats.nodes,
         stats.columns, stats.cuts, stats.iterations, stats.root)
-    summary = status == :optimal ? "optimal" : status == :time_limit ? "time limit reached" : "search incomplete"
+    summary = Dict(:optimal => "optimal", :time_limit => "time limit reached", :node_limit => "node limit reached",
+        :incomplete => "search incomplete")[status]
     log_line(opt, 1, @sprintf("%s: %d bins, lower bound %d, %d nodes, %.2f s", summary,
         result.number_of_bins, result.lower_bound, result.nodes, result.time))
     return result
 end
 
 """
-Processes a node: combinatorial bounds and heuristic, then column generation
+Processes a node: combinatorial bounds and heuristics, then column generation
 with rounds of cuts, after which the node is closed or branched on. Returns
 `:closed`, `:pruned`, `:integer`, `:branched`, `:unresolved` or `:time_limit`.
 """
@@ -128,7 +145,17 @@ function process_node!(tree::Tree, node::Node)
     start = opt.run_ffd ? first_fit_decreasing(node.weights, W, conflict_lists(n, graph.pairs)) : [[i] for i in 1:n]
     log_line(opt, 2, "node $(node.id), $(node.branch): $(n) items, L1 $(l1), L2 $(l2), " *
         "$(opt.run_ffd ? "first fit decreasing" : "one item per bin"): $(length(start)) bins")
-    improve!(tree, node, start)
+    improve!(tree, node, start, opt.run_ffd ? "first fit decreasing" : "one item per bin")
+    if node.id == 1
+        if opt.root_heuristic && node.lower_bound < tree.upper_bound
+            seconds = @elapsed bins = constructive_heuristic(node.weights, W, graph.pairs;
+                restarts=opt.heuristic_restarts, deadline=opt.deadline)
+            log_line(opt, 2, @sprintf("  heuristic: %d bins, %.2f s", length(bins), seconds))
+            improve!(tree, node, bins, "heuristic")
+            append!(start, bins) # initial columns too
+        end
+        stats.root.heuristic_bins = tree.upper_bound
+    end
     if node.lower_bound >= tree.upper_bound
         finish_node!(tree, node, nothing, NaN, "closed by bounds")
         return :closed
@@ -137,6 +164,7 @@ function process_node!(tree::Tree, node::Node)
     master = Master(n, vcat(node.columns, start), node.cuts, opt)
     max_iter = opt.max_iter
     rounds = 0
+    root_mip = node.id == 1 && opt.root_mip_time > 0 # the restricted master heuristic is still to run
     while true
         # column generation, then rounds of cuts while they are violated
         local cg
@@ -145,6 +173,10 @@ function process_node!(tree::Tree, node::Node)
             if cg.status == :time_limit
                 finish_node!(tree, node, master, NaN, "time limit")
                 return :time_limit
+            elseif cg.status == :failed
+                tree.unresolved = min(tree.unresolved, node.lower_bound)
+                finish_node!(tree, node, master, NaN, "master LP failed: $(termination_status(master.model))")
+                return :unresolved
             end
             node.lower_bound = max(node.lower_bound, node_bound(cg, opt))
             log_line(opt, 2, @sprintf("  column generation: %d iterations, %s, LP %.4f, lower bound %d",
@@ -173,8 +205,25 @@ function process_node!(tree::Tree, node::Node)
         end
 
         λ = value.(master.λ)
+        if opt.rounding
+            improve!(tree, node, round_lp(master.columns, λ, node.weights, W, graph.bits, opt.epsilon), "LP rounding")
+        end
+        if root_mip && node.lower_bound < tree.upper_bound
+            root_mip = false
+            limit = min(opt.root_mip_time, opt.deadline - time())
+            seconds = @elapsed bins = restricted_master_mip(master.columns, n, node.lower_bound, tree.upper_bound - 1,
+                limit, opt)
+            log_line(opt, 2, @sprintf("  restricted master MIP: %s, %.2f s",
+                bins === nothing ? "no better solution" : "$(length(bins)) bins", seconds))
+            bins === nothing ||
+                improve!(tree, node, integer_solution(bins, ones(length(bins)), node.weights, 0.5), "restricted master MIP")
+        end
+        if node.lower_bound >= tree.upper_bound
+            finish_node!(tree, node, master, cg.z, "pruned by bound")
+            return :pruned
+        end
         if all(x -> x < opt.epsilon || x > 1 - opt.epsilon, λ)
-            improve!(tree, node, integer_solution(master.columns, λ, node.weights, 0.5))
+            improve!(tree, node, integer_solution(master.columns, λ, node.weights, 0.5), "integral LP solution")
             if cg.status == :converged # the LP bound equals the value of this solution
                 finish_node!(tree, node, master, cg.z, "integer")
                 return :integer
@@ -191,7 +240,7 @@ function process_node!(tree::Tree, node::Node)
             continue
         end
         # no fractional pair to branch on: keep a rounded solution, and report the gap
-        improve!(tree, node, integer_solution(master.columns, λ, node.weights, opt.epsilon))
+        improve!(tree, node, integer_solution(master.columns, λ, node.weights, opt.epsilon), "rounded LP solution")
         tree.unresolved = min(tree.unresolved, node.lower_bound)
         finish_node!(tree, node, master, cg.z, "no fractional pair to branch on")
         return :unresolved
@@ -214,8 +263,8 @@ function integer_solution(columns, λ, weights, threshold)
     return filter!(!isempty, [[i for i in bin if keeper[i] == b] for (b, bin) in enumerate(bins)])
 end
 
-"Makes `bins`, a solution of `node`, the incumbent if it has fewer bins"
-function improve!(tree::Tree, node::Node, bins)
+"Makes `bins`, a solution of `node` found by `source`, the incumbent if it has fewer bins"
+function improve!(tree::Tree, node::Node, bins, source::AbstractString)
     length(bins) < tree.upper_bound || return false
     held = members(node)
     solution = [sort!(reduce(vcat, (held[a] for a in bin); init=Int[])) for bin in bins]
@@ -223,7 +272,7 @@ function improve!(tree::Tree, node::Node, bins)
     isempty(problems) || error("infeasible solution at node $(node.id): $(join(problems, "; "))")
     tree.incumbent = solution
     tree.upper_bound = length(bins)
-    log_line(tree.opt, 2, "  solution with $(length(bins)) bins")
+    log_line(tree.opt, 2, "  solution with $(length(bins)) bins ($(source))")
     return true
 end
 
@@ -249,6 +298,7 @@ function finish_node!(tree::Tree, node::Node, master, z, result)
         root = tree.stats.root
         root.lp_bound = z
         root.lower_bound = node.lower_bound
+        root.upper_bound = tree.upper_bound
         root.time = elapsed(opt)
     end
     if opt.verbose >= 1

@@ -64,16 +64,20 @@ function add_cut!(master::Master, cut::Vector{Int})
     return master
 end
 
-"Solves the LP of the master; returns false if the time limit is reached"
+"""
+Solves the LP of the master. Returns `:optimal`, `:time_limit`, or `:failed`
+for any other termination status (see `termination_status(master.model)`).
+"""
 function solve_master!(master::Master, opt::Options)
     remaining = opt.deadline - time()
-    remaining > 0 || return false
+    remaining > 0 || return :time_limit
     isfinite(remaining) && set_time_limit_sec(master.model, remaining)
     optimize!(master.model)
     status = termination_status(master.model)
-    status == OPTIMAL && return true
-    status == TIME_LIMIT && return false
-    error("the master LP ended with status $(status)")
+    status == OPTIMAL && return :optimal
+    status == TIME_LIMIT && return :time_limit
+    log_line(opt, 2, "  the master LP ended with status $(status)")
+    return :failed
 end
 
 "Duals of the constraints of `refs`"
@@ -86,22 +90,27 @@ const ACTIVE_DUAL = -1e-9
     column_generation!(master, graph, tree; max_iter) -> (status, z, farley, iterations)
 
 Column generation on `master`: solve the LP, find columns of negative reduced
-cost, add them, repeat. Each complete pricing gives Farley's bound
+cost, add them, repeat. Each iteration first tries the heuristic pricing
+(`opt.heuristic_pricing` labels per bucket), and runs the exact pricing only
+when it finds no new column. Each exact pricing gives Farley's bound
 z / (1 - c̄), where z is the LP value and c̄ ≤ 0 the minimum reduced cost.
 Unlike z, it bounds the node before convergence too; `farley` is the best one.
 
 `status` is `:converged` (no column has a negative reduced cost, so z is the
 value of the LP relaxation), `:pruned` (Farley's bound reached the upper
 bound), `:iteration_limit` (after `max_iter` iterations), `:stalled` (the
-pricing found only columns already in the master) or `:time_limit`. Except
-after `:time_limit`, the master holds an optimal solution of its LP.
+pricing found only columns already in the master), `:time_limit`, or
+`:failed` (the LP solver failed). After `:converged`, `:pruned`,
+`:iteration_limit` and `:stalled`, the master holds an optimal solution of its
+LP.
 """
 function column_generation!(master::Master, graph::NodeGraph, tree; max_iter::Int)
     opt, stats = tree.opt, tree.stats
     farley = -Inf
     iterations = 0
     while true
-        solve_master!(master, opt) || return (status=:time_limit, z=NaN, farley=farley, iterations=iterations)
+        lp = solve_master!(master, opt)
+        lp == :optimal || return (status=lp, z=NaN, farley=farley, iterations=iterations)
         z = objective_value(master.model)
         iterations >= max_iter && return (status=:iteration_limit, z=z, farley=farley, iterations=iterations)
 
@@ -109,6 +118,19 @@ function column_generation!(master::Master, graph::NodeGraph, tree; max_iter::In
         σ = duals(master.cut_refs)
         active = findall(<(ACTIVE_DUAL), σ)
         problem = PricingProblem(graph.weights, graph.capacity, graph.bits, graph.pairs, π, master.cuts[active], σ[active])
+        if opt.heuristic_pricing > 0
+            _, columns, complete = price_labeling(problem, opt; max_labels=opt.heuristic_pricing)
+            complete || return (status=:time_limit, z=z, farley=farley, iterations=iterations)
+            added = count(column -> add_column!(master, column), columns)
+            if added > 0
+                log_line(opt, 3, @sprintf("      iteration %d: LP %.6f, heuristic pricing, %d columns",
+                    iterations + 1, z, added))
+                stats.columns += added
+                iterations += 1
+                stats.iterations += 1
+                continue
+            end
+        end
         min_cost, columns, complete = opt.pricing == :mip ? price_mip(problem, opt) : price_labeling(problem, opt)
         complete || return (status=:time_limit, z=z, farley=farley, iterations=iterations)
 

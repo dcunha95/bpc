@@ -1,18 +1,40 @@
 # Settings, statistics and results of a solve.
 
-# Settings of a solve, from the keyword arguments of `solve_bpc`.
-struct Options
-    optimizer::Any
-    io::IO
-    verbose::Int
-    epsilon::Float64
-    max_iter::Int
-    run_ffd::Bool
-    pricing::Symbol
-    cut_rounds::Int
-    cuts_per_round::Int
-    start::Float64     # `time()` when the solve started
-    deadline::Float64  # `time()` when the time limit is reached
+# Settings of a solve: the keyword arguments of `solve_bpc` (documented there),
+# with the same defaults.
+Base.@kwdef struct Options
+    optimizer::Any = nothing
+    io::IO = stdout
+    verbose::Int = 1
+    epsilon::Float64 = 1e-4
+    max_iter::Int = 10_000
+    max_columns::Int = 0           # 0: the number of items of the node
+    heuristic_pricing::Int = 30    # labels per bucket of the heuristic pricing; 0: off
+    run_ffd::Bool = true
+    root_heuristic::Bool = true
+    heuristic_restarts::Int = 200
+    rounding::Bool = true
+    root_mip_time::Float64 = 0.0
+    node_limit::Float64 = Inf
+    pricing::Symbol = :labeling
+    cut_rounds::Int = 10
+    cuts_per_round::Int = 10
+    start::Float64 = time()        # `time()` when the solve started
+    deadline::Float64 = Inf        # `time()` when the time limit is reached
+end
+
+"Keyword arguments of `solve_bpc` stored in `Options`"
+const SOLVE_KEYWORDS = setdiff(fieldnames(Options), (:optimizer, :io, :start, :deadline))
+
+function check_options(opt::Options)
+    opt.pricing in (:labeling, :mip) || throw(ArgumentError("pricing must be :labeling or :mip, not :$(opt.pricing)"))
+    opt.epsilon > 0 || throw(ArgumentError("epsilon must be positive"))
+    opt.max_iter >= 1 || throw(ArgumentError("max_iter must be positive"))
+    opt.node_limit >= 1 || throw(ArgumentError("node_limit must be positive"))
+    for name in (:max_columns, :heuristic_pricing, :heuristic_restarts, :root_mip_time, :cut_rounds, :cuts_per_round)
+        getfield(opt, name) >= 0 || throw(ArgumentError("$(name) must be nonnegative"))
+    end
+    return opt
 end
 
 elapsed(opt::Options) = time() - opt.start
@@ -33,8 +55,11 @@ Statistics of the root node of a [`solve_bpc`](@ref) run:
   value of the LP relaxation when column generation first converges at the
   root, before any cut, and the time, columns generated and column generation
   iterations up to that point;
-- `lp_bound`, `lower_bound`, `time`: value of the LP relaxation after the last
-  round of cuts, lower bound and time when the root is done;
+- `lp_bound`, `lower_bound`, `upper_bound`, `time`: value of the LP relaxation
+  after the last round of cuts, lower bound, bins of the best solution and
+  time when the root is done;
+- `heuristic_bins`: bins of the best solution found by the heuristics before
+  column generation at the root;
 - `cuts`, `cut_rounds`: subset-row cuts added at the root and their rounds.
 
 Values that are not reached, for instance when the heuristic solution already
@@ -47,6 +72,8 @@ Base.@kwdef mutable struct RootStatistics
     iterations_no_cuts::Int = 0
     lp_bound::Float64 = NaN
     lower_bound::Int = 0
+    upper_bound::Int = 0
+    heuristic_bins::Int = 0
     time::Float64 = NaN
     cuts::Int = 0
     cut_rounds::Int = 0
@@ -69,8 +96,9 @@ Result of [`solve_bpc`](@ref):
 - `bins`: best solution found, as lists of items;
 - `number_of_bins`: its number of bins, an upper bound on the optimum;
 - `lower_bound`: lower bound on the optimum;
-- `status`: `:optimal`, `:time_limit` if the time limit stopped the search, or
-  `:incomplete` if a node could not be branched on (see the log);
+- `status`: `:optimal`, `:time_limit` or `:node_limit` if a limit stopped the
+  search, or `:incomplete` if a node could not be branched on or its master LP
+  failed (see the log);
 - `time`: solving time in seconds;
 - `nodes`: nodes processed;
 - `columns`, `cuts`, `cg_iterations`: columns found by the pricing, subset-row

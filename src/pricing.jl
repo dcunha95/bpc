@@ -34,14 +34,15 @@ end
 # Labelling algorithm
 # ---------------------------------------------------------------------------
 
-# A label is a partial bin whose last item is `last`. Labels are only extended
+# The items with a positive dual are renumbered 1:m by decreasing π_i / w_i. A
+# label is a partial bin whose last item is `last`. Labels are only extended
 # with items after `last`, so each bin is built once, in increasing item order.
 struct Label
     cost::Float64                 # reduced cost, with the penalties of the cuts
     weight::Int
     last::Int
     parent::Union{Label,Nothing}  # the label extended by `last`
-    conflicts::BitVector          # items after `last`, with π > 0, in conflict with the bin
+    conflicts::BitVector          # items after `last` in conflict with the bin
     parity::BitVector             # parity of |C ∩ bin| for each cut C
 end
 
@@ -96,34 +97,218 @@ function dominates(a::Label, b::Label, σ)
     return cost <= b.cost
 end
 
+"""
+Labels that end at the same item. Their costs and weights are also stored in
+contiguous arrays, which settle most dominance checks without reading the
+labels.
+"""
+struct Bucket
+    labels::Vector{Label}
+    costs::Vector{Float64}
+    weights::Vector{Int}
+end
+
+Bucket() = Bucket(Label[], Float64[], Int[])
+Base.length(bucket::Bucket) = length(bucket.labels)
+Base.isempty(bucket::Bucket) = isempty(bucket.labels)
+
 "Adds `label` to `bucket` unless a label there dominates it; removes the labels it dominates"
-function insert_label!(bucket::Vector{Label}, label::Label, σ)
-    for other in bucket
-        dominates(other, label, σ) && return false
+function insert_label!(bucket::Bucket, label::Label, σ)
+    cost, weight = label.cost, label.weight
+    labels, costs, weights = bucket.labels, bucket.costs, bucket.weights
+    @inbounds for t in eachindex(labels)
+        weights[t] <= weight && costs[t] <= cost && dominates(labels[t], label, σ) && return false
     end
-    filter!(other -> !dominates(label, other, σ), bucket)
-    push!(bucket, label)
+    kept = 0
+    @inbounds for t in eachindex(labels)
+        weight <= weights[t] && cost <= costs[t] && dominates(label, labels[t], σ) && continue
+        kept += 1
+        if kept != t
+            labels[kept], costs[kept], weights[kept] = labels[t], costs[t], weights[t]
+        end
+    end
+    resize!(labels, kept)
+    resize!(costs, kept)
+    resize!(weights, kept)
+    push!(labels, label)
+    push!(costs, cost)
+    push!(weights, weight)
     return true
 end
 
-"Extends `label` with item `k`"
-function extend(label::Label, k::Int, p::PricingProblem, masked_bits, cuts_of)
-    conflicts = clear_through!(label.conflicts .| masked_bits[k], k)
-    parity = copy(label.parity)
-    cost = label.cost - p.π[k]
-    for c in cuts_of[k]
-        parity[c] && (cost -= p.σ[c]) # |C ∩ bin| becomes even: ⌊|C ∩ bin| / 2⌋ grows by one
-        parity[c] = !parity[c]
-    end
-    return Label(cost, label.weight + p.weights[k], k, label, conflicts, parity)
+"Removes the label of largest cost from `bucket`"
+function drop_costliest!(bucket::Bucket)
+    t = argmax(bucket.costs)
+    labels, costs, weights = bucket.labels, bucket.costs, bucket.weights
+    labels[t], costs[t], weights[t] = labels[end], costs[end], weights[end]
+    pop!(labels)
+    pop!(costs)
+    pop!(weights)
+    return bucket
 end
 
-"Extends the labels of `source` with item `k` into `bucket`, the labels ending at `k`"
-function extend_into!(bucket, source, k, p, masked_bits, cuts_of)
-    weight = p.weights[k]
-    for label in source
-        (label.conflicts[k] || label.weight + weight > p.capacity) && continue
-        insert_label!(bucket, extend(label, k, p, masked_bits, cuts_of), p.σ)
+"""
+    Completion(w, π)
+
+Prefix sums of the weights and duals of the items, numbered by decreasing
+π_i / w_i, for the completion bounds of the labels.
+"""
+struct Completion
+    w::Vector{Int}
+    π::Vector{Float64}
+    w_sums::Vector{Int}      # w_sums[t + 1] = w_1 + ... + w_t
+    π_sums::Vector{Float64}  # π_sums[t + 1] = π_1 + ... + π_t
+end
+
+Completion(w, π) = Completion(w, π, pushfirst!(cumsum(w), 0), pushfirst!(cumsum(π), 0.0))
+
+"""
+    completion_bound(c::Completion, t, r)
+
+Value of the fractional knapsack over the items after `t` with capacity `r`.
+No extension of a label that ends at `t` and has `r` free capacity lowers its
+reduced cost by more: the items are in decreasing order of π_i / w_i, so the
+greedy solution takes a prefix of them and a fraction of the next one, and the
+cuts only raise the cost.
+"""
+@inline function completion_bound(c::Completion, t::Int, r::Int)
+    r > 0 || return 0.0
+    base = c.w_sums[t+1]
+    s = searchsortedlast(c.w_sums, base + r) - 1 # the items t+1:s fit
+    value = c.π_sums[s+1] - c.π_sums[t+1]
+    s < length(c.w) && (value += (base + r - c.w_sums[s+1]) * c.π[s+1] / c.w[s+1])
+    return value
+end
+
+"""
+    conflict_bound(c::Completion, t, r, a, b)
+
+Like [`completion_bound`](@ref), but over the items after `t` that are in
+neither of the conflict sets `a` and `b` and that weigh at most `r`: the items
+that can still join the bin. Tighter, and linear in the number of items.
+"""
+function conflict_bound(c::Completion, t::Int, r::Int, a::BitVector, b::BitVector)
+    value = 0.0
+    free = r
+    @inbounds for s in t+1:length(c.w)
+        w = c.w[s]
+        (w > r || a[s] || b[s]) && continue
+        w <= free || return value + free * c.π[s] / w
+        free -= w
+        value += c.π[s]
+    end
+    return value
+end
+
+"""
+The `k` smallest values offered, in a max-heap: [`threshold`](@ref) gives the
+k-th smallest, which a column must beat to be among the `k` best.
+"""
+struct SmallestK
+    k::Int
+    heap::Vector{Float64}
+end
+
+SmallestK(k::Int) = SmallestK(k, Float64[])
+
+"The k-th smallest value offered to `s`, or `default` if it is smaller or fewer than k were offered"
+threshold(s::SmallestK, default) = length(s.heap) < s.k ? default : min(default, s.heap[1])
+
+function offer!(s::SmallestK, x::Float64)
+    heap = s.heap
+    if length(heap) < s.k
+        push!(heap, x)
+        i = length(heap)
+        while i > 1 && heap[i>>1] < heap[i]
+            heap[i>>1], heap[i] = heap[i], heap[i>>1]
+            i >>= 1
+        end
+    elseif x < heap[1]
+        heap[1] = x
+        i = 1
+        while true
+            largest = i
+            for child in (2i, 2i + 1)
+                child <= length(heap) && heap[child] > heap[largest] && (largest = child)
+            end
+            largest == i && break
+            heap[i], heap[largest] = heap[largest], heap[i]
+            i = largest
+        end
+    end
+    return s
+end
+
+"A pricing problem on the items with a positive dual, renumbered by decreasing π_i / w_i"
+struct SortedProblem
+    items::Vector{Int}            # original number of each item
+    w::Vector{Int}
+    π::Vector{Float64}
+    capacity::Int
+    bits::Vector{BitVector}       # bits[t][s]: items t and s conflict
+    cuts_of::Vector{Vector{Int}}  # the cuts on each item
+    σ::Vector{Float64}
+    completion::Completion
+end
+
+function SortedProblem(p::PricingProblem)
+    items = sort!(findall(>(0), p.π); by=i -> (-p.π[i] / p.weights[i], i))
+    position = zeros(Int, length(p.weights))
+    position[items] = eachindex(items)
+    cuts_of = [Int[] for _ in items]
+    for (c, cut) in enumerate(p.cuts), i in cut
+        position[i] > 0 && push!(cuts_of[position[i]], c)
+    end
+    w, π = p.weights[items], p.π[items]
+    bits = [p.conflict_bits[i][items] for i in items]
+    return SortedProblem(items, w, π, p.capacity, bits, cuts_of, p.σ, Completion(w, π))
+end
+
+"Labels whose completions cannot beat the threshold by this much are not extended"
+const BOUND_TOLERANCE = 1e-9
+
+"Label extensions between two checks of the time limit"
+const CHECK_EVERY = 256
+
+"""
+Extends the labels of `source`, which end before item `k`, with `k` into
+`bucket`, the labels ending at `k`, and appends the costs of the labels
+inserted to `inserted`. A new label is kept only if one of its completions may
+cost less than `θ`. With `max_labels > 0`, the bucket keeps only its
+`max_labels` cheapest labels. Sets `stop` when the time limit is reached.
+"""
+function extend_into!(bucket, inserted, source, k, sp::SortedProblem, θ, max_labels, stop, opt)
+    w_k, W = sp.w[k], sp.capacity
+    limit = θ + BOUND_TOLERANCE
+    for (t, label) in enumerate(source)
+        if t % CHECK_EVERY == 0 && (stop[] || time_is_up(opt))
+            stop[] = true
+            return
+        end
+        (label.conflicts[k] || label.weight + w_k > W) && continue
+        free = W - label.weight - w_k
+        cost = label.cost - sp.π[k]
+        for c in sp.cuts_of[k]
+            label.parity[c] && (cost -= sp.σ[c]) # |C ∩ bin| becomes even: ⌊|C ∩ bin| / 2⌋ grows by one
+        end
+        cost - completion_bound(sp.completion, k, free) < limit || continue
+        cost - conflict_bound(sp.completion, k, free, label.conflicts, sp.bits[k]) < limit || continue
+        parity = copy(label.parity)
+        for c in sp.cuts_of[k]
+            parity[c] = !parity[c]
+        end
+        conflicts = clear_through!(label.conflicts .| sp.bits[k], k)
+        new = Label(cost, label.weight + w_k, k, label, conflicts, parity)
+        if max_labels > 0 && length(bucket) >= max_labels
+            cost < maximum(bucket.costs) || continue
+            insert_label!(bucket, new, sp.σ) || continue
+            while length(bucket) > max_labels
+                drop_costliest!(bucket)
+            end
+        else
+            insert_label!(bucket, new, sp.σ) || continue
+        end
+        push!(inserted, cost)
     end
 end
 
@@ -131,70 +316,92 @@ end
 const PARALLEL_WORK = 2_000
 
 """
-    price_labeling(p::PricingProblem, opt) -> (min_cost, columns, complete)
+    price_labeling(p::PricingProblem, opt; max_labels=0) -> (min_cost, columns, complete)
 
-Labelling algorithm for the pricing problem. There is one bucket of labels per
-last item, and the buckets are extended in item order: when bucket `i` is
-extended, every label ending at `i` is known and the dominated ones are gone.
+Labelling algorithm for the pricing problem. The items with a positive dual
+are taken by decreasing π_i / w_i, and there is one bucket of labels per last
+item. The buckets are extended in this order: when bucket `i` is extended,
+every label ending at `i` is known and the dominated ones are gone.
+
+At most K columns are returned, those of smallest reduced cost, where K is
+`opt.max_columns`, or the number of items if it is 0. So a label is extended
+only if a completion may cost less than θ, the K-th smallest cost found so far
+(or -ε if it is larger): the completion bound is a fractional knapsack over the
+items that can still join the bin.
+
+With `max_labels > 0`, each bucket keeps only its `max_labels` cheapest labels.
+This is a heuristic: it returns columns of negative reduced cost, if it finds
+some, but its `min_cost` is not a bound.
+
 The extensions of a bucket into the buckets of different items run in parallel
-threads. Each bucket is filled by one task, in a fixed order, so the result
-does not depend on the number of threads.
+threads. Each bucket is filled by one task, in a fixed order, and θ changes
+only between buckets, so the result does not depend on the number of threads.
 
-Returns the minimum reduced cost over all feasible bins (`Inf` if no item has
-a positive dual), the bins with negative reduced cost to add to the master (if
-there are more than n/3 of them, those not above their average), and
-`complete = false` if the time limit stopped the search.
+Returns a lower bound on the minimum reduced cost of the feasible bins: the
+minimum itself if it is below -ε, otherwise -ε (`Inf` if no item has a
+positive dual); the bins of negative reduced cost to add to the master, by
+increasing cost; and `complete = false` if the time limit stopped the search.
 """
-function price_labeling(p::PricingProblem, opt::Options)
-    n = length(p.weights)
-    positive = BitVector(x > 0 for x in p.π)
-    masked_bits = [bits .& positive for bits in p.conflict_bits]
-    cuts_of = [Int[] for _ in 1:n]
-    for (c, cut) in enumerate(p.cuts), i in cut
-        push!(cuts_of[i], c)
+function price_labeling(p::PricingProblem, opt::Options; max_labels::Int=0)
+    sp = SortedProblem(p)
+    m = length(sp.items)
+    m == 0 && return Inf, Vector{Int}[], true
+    epsilon, W = opt.epsilon, sp.capacity
+    best = SmallestK(opt.max_columns > 0 ? opt.max_columns : length(p.weights))
+
+    buckets = [Bucket() for _ in 1:m]
+    for i in 1:m
+        cost = 1.0 - sp.π[i]
+        cost - completion_bound(sp.completion, i, W - sp.w[i]) < -epsilon + BOUND_TOLERANCE || continue
+        parity = falses(length(sp.σ))
+        parity[sp.cuts_of[i]] .= true
+        insert_label!(buckets[i], Label(cost, sp.w[i], i, nothing, clear_through!(copy(sp.bits[i]), i), parity), sp.σ)
+        cost < -epsilon && offer!(best, cost)
     end
 
-    buckets = [Label[] for _ in 1:n]
-    for i in 1:n
-        positive[i] || continue
-        parity = falses(length(p.cuts))
-        parity[cuts_of[i]] .= true
-        conflicts = clear_through!(copy(masked_bits[i]), i)
-        push!(buckets[i], Label(1.0 - p.π[i], p.weights[i], i, nothing, conflicts, parity))
-    end
-
-    complete = true
-    for i in 1:n
+    stop = Threads.Atomic{Bool}(false)
+    inserted = [Float64[] for _ in 1:m] # costs of the labels inserted into each bucket
+    for i in 1:m
         source = buckets[i]
         isempty(source) && continue
         if time_is_up(opt)
-            complete = false
+            stop[] = true
             break
         end
-        targets = [k for k in i+1:n if positive[k]]
-        if Threads.nthreads() > 1 && length(source) * length(targets) >= PARALLEL_WORK
-            Threads.@threads for k in targets
-                extend_into!(buckets[k], source, k, p, masked_bits, cuts_of)
+        θ = threshold(best, -epsilon)
+        live = [label for label in source.labels
+                if label.cost - completion_bound(sp.completion, i, W - label.weight) < θ + BOUND_TOLERANCE]
+        isempty(live) && continue
+        if Threads.nthreads() > 1 && length(live) * (m - i) >= PARALLEL_WORK
+            Threads.@threads for k in i+1:m
+                extend_into!(buckets[k], inserted[k], live, k, sp, θ, max_labels, stop, opt)
             end
         else
-            for k in targets
-                extend_into!(buckets[k], source, k, p, masked_bits, cuts_of)
+            for k in i+1:m
+                extend_into!(buckets[k], inserted[k], live, k, sp, θ, max_labels, stop, opt)
             end
+        end
+        stop[] && break
+        for k in i+1:m
+            for cost in inserted[k]
+                cost < -epsilon && offer!(best, cost)
+            end
+            empty!(inserted[k])
         end
     end
 
-    min_cost = Inf
+    min_cost = threshold(best, -epsilon) # the labels not extended cost at least this much
     negative = Label[]
-    for bucket in buckets, label in bucket
+    for bucket in buckets, label in bucket.labels
         min_cost = min(min_cost, label.cost)
-        label.cost < -opt.epsilon && push!(negative, label)
+        label.cost < -epsilon && push!(negative, label)
     end
-    if length(negative) > n / 3
-        average = sum(label.cost for label in negative) / length(negative)
-        filter!(label -> label.cost <= average, negative)
+    if length(negative) > best.k
+        partialsort!(negative, 1:best.k; by=label -> label.cost)
+        resize!(negative, best.k)
     end
     sort!(negative; by=label -> label.cost, alg=MergeSort)
-    return min_cost, [label_items(label) for label in negative], complete
+    return min_cost, [sort!(sp.items[label_items(label)]) for label in negative], !stop[]
 end
 
 # ---------------------------------------------------------------------------

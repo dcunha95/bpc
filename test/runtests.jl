@@ -38,7 +38,7 @@ function random_instance(rng, sizes, weights, densities)
     return Instance("random", rand(rng, weights, n), 100, conflicts)
 end
 
-test_options() = BPC.Options(OPTIMIZER, devnull, 0, 1e-4, 10_000, true, :labeling, 10, 10, time(), Inf)
+test_options(; kwargs...) = BPC.Options(; optimizer=OPTIMIZER, io=devnull, verbose=0, kwargs...)
 
 function random_pricing_problem(rng; degenerate=false)
     n = rand(rng, 6:11)
@@ -58,6 +58,16 @@ function brute_force_pricing(p::BPC.PricingProblem)
         bin = [i for i in 1:n if (mask >> (i - 1)) & 1 == 1]
         BPC.feasible_column(bin, p.weights, p.capacity, p.conflict_bits) || continue
         best = min(best, BPC.reduced_cost(p, bin))
+    end
+    return best
+end
+
+"Largest Σπ over the subsets of `items` that fit in `r`, by enumeration"
+function brute_force_knapsack(w, π, items, r)
+    best = 0.0
+    for mask in 0:(2^length(items) - 1)
+        chosen = [items[k] for k in eachindex(items) if (mask >> (k - 1)) & 1 == 1]
+        sum(w[chosen]; init=0) <= r && (best = max(best, sum(π[chosen]; init=0.0)))
     end
     return best
 end
@@ -127,27 +137,117 @@ end
         end
     end
 
-    @testset "first fit decreasing" begin
+    @testset "constructive heuristics" begin
         inst = read_instance(joinpath(TEST_INSTANCES, "BPWC_0_6_8.txt"))
         n = length(inst.weights)
         pairs = [(i, j) for (i, j) in inst.conflicts]
         bins = BPC.first_fit_decreasing(inst.weights, inst.capacity, BPC.conflict_lists(n, pairs))
         @test isempty(verify_solution(inst, bins))
         @test all(issorted, bins)
+
+        rng = MersenneTwister(5)
+        for k in 1:60
+            inst = random_instance(rng, 1:40, 10:70, [0.0, 0.1, 0.3, 0.6])
+            n, w, W = length(inst.weights), inst.weights, inst.capacity
+            pairs = [(i, j) for (i, j) in inst.conflicts]
+            neighbors, bits = BPC.conflict_lists(n, pairs), BPC.conflict_bits(n, pairs)
+            ffd = BPC.first_fit_decreasing(w, W, neighbors)
+            for bins in (BPC.pack(randperm(rng, n), w, W, neighbors; best_fit=isodd(k)), BPC.dsatur(w, W, neighbors),
+                         BPC.empty_bins!(deepcopy(ffd), w, W, bits))
+                @test isempty(verify_solution(inst, bins))
+            end
+            @test length(BPC.empty_bins!(deepcopy(ffd), w, W, bits)) <= length(ffd)
+            bins = heuristic_solution(inst; restarts=20)
+            @test isempty(verify_solution(inst, bins)) && all(issorted, bins)
+            @test BPC.l2_lower_bound(w, W) <= length(bins) <= length(ffd)
+            @test bins == heuristic_solution(inst; restarts=20) # same seed, same solution
+        end
+        # emptying the bin of item 2 (weight 6) needs a swap: 2 takes the place of 5 (weight 2),
+        # which moves to the bin of items 1 and 4
+        w = [5, 6, 4, 3, 2]
+        bins = BPC.empty_bins!([[1, 4], [2], [3, 5]], w, 10, BPC.conflict_bits(5, Tuple{Int,Int}[]))
+        @test sort(sort.(bins)) == [[1, 4, 5], [2, 3]]
+        # with a conflict between 2 and 3, no bin can be emptied
+        bins = BPC.empty_bins!([[1, 4], [2], [3, 5]], w, 10, BPC.conflict_bits(5, [(2, 3)]))
+        @test sort(sort.(bins)) == [[1, 4], [2], [3, 5]]
+        @test heuristic_solution(Instance("empty", Int[], 10, Vector{Int}[])) == Vector{Int}[]
+        @test_throws ArgumentError heuristic_solution(Instance("x", [11], 10, Vector{Int}[]))
+    end
+
+    @testset "LP rounding and restricted master MIP" begin
+        rng = MersenneTwister(9)
+        for _ in 1:50
+            inst = random_instance(rng, 2:14, 20:45, [0.0, 0.2, 0.5])
+            n, w = length(inst.weights), inst.weights
+            pairs = [(i, j) for (i, j) in inst.conflicts]
+            bits = BPC.conflict_bits(n, pairs)
+            columns = unique([sort(randperm(rng, n)[1:rand(rng, 1:min(3, n))]) for _ in 1:12])
+            filter!(c -> BPC.feasible_column(c, w, 100, bits), columns)
+            λ = rand(rng, length(columns))
+            @test isempty(verify_solution(inst, BPC.round_lp(columns, λ, w, 100, bits, 1e-4)))
+            append!(columns, [[i] for i in 1:n])
+            optimum = compact_optimum(inst)
+            bins = BPC.restricted_master_mip(columns, n, 0, n, 10.0, test_options())
+            @test bins !== nothing && length(bins) >= optimum
+            @test BPC.restricted_master_mip(columns, n, 0, length(bins) - 1, 10.0, test_options()) === nothing
+        end
+    end
+
+    @testset "completion bounds" begin
+        rng = MersenneTwister(13)
+        for _ in 1:300
+            m = rand(rng, 1:10)
+            w, π = rand(rng, 1:40, m), rand(rng, m)
+            order = sortperm(π ./ w; rev=true)
+            w, π = w[order], π[order]
+            c = BPC.Completion(w, π)
+            t, r = rand(rng, 0:m), rand(rng, 0:80)
+            exact = brute_force_knapsack(w, π, collect(t+1:m), r)
+            @test BPC.completion_bound(c, t, r) >= exact - 1e-9
+            a, b = bitrand(rng, m), bitrand(rng, m)
+            allowed = [s for s in t+1:m if !a[s] && !b[s]]
+            bound = BPC.conflict_bound(c, t, r, a, b)
+            @test brute_force_knapsack(w, π, allowed, r) - 1e-9 <= bound <= BPC.completion_bound(c, t, r) + 1e-9
+        end
+        heap = BPC.SmallestK(3)
+        @test BPC.threshold(heap, -0.5) == -0.5
+        values = Float64[]
+        for _ in 1:50
+            x = randn(rng)
+            push!(values, x)
+            BPC.offer!(heap, x)
+            @test BPC.threshold(heap, Inf) == (length(values) < 3 ? Inf : sort(values)[3])
+        end
     end
 
     @testset "labelling pricing is exact" begin
         rng = MersenneTwister(2024)
-        for degenerate in (false, true), _ in 1:300
+        for degenerate in (false, true), max_columns in (0, 1, 3), _ in 1:200
             p = random_pricing_problem(rng; degenerate=degenerate)
-            min_cost, columns, complete = BPC.price_labeling(p, test_options())
+            min_cost, columns, complete = BPC.price_labeling(p, test_options(max_columns=max_columns))
             reference = brute_force_pricing(p)
             @test complete
-            @test min_cost ≈ reference || (isinf(min_cost) && reference >= 0)
-            @test isempty(columns) == (reference >= -1e-4)
+            @test length(columns) <= (max_columns > 0 ? max_columns : length(p.weights))
+            if reference < -1e-4
+                @test min_cost ≈ reference atol = 1e-9
+                @test !isempty(columns) && isapprox(BPC.reduced_cost(p, columns[1]), reference; atol=1e-9)
+            else
+                @test isempty(columns)
+                @test isinf(min_cost) ? reference >= 0 : -1e-4 - 1e-9 <= min_cost <= reference + 1e-9
+            end
+            costs = [BPC.reduced_cost(p, column) for column in columns]
+            @test issorted(costs; lt=(a, b) -> a < b - 1e-9)
             for column in columns
                 @test issorted(column) && BPC.feasible_column(column, p.weights, p.capacity, p.conflict_bits)
                 @test BPC.reduced_cost(p, column) < -1e-4
+            end
+
+            # heuristic pricing: columns of negative reduced cost, if any
+            _, columns, complete = BPC.price_labeling(p, test_options(); max_labels=2)
+            @test complete
+            for column in columns
+                @test issorted(column) && BPC.feasible_column(column, p.weights, p.capacity, p.conflict_bits)
+                @test reference - 1e-9 <= BPC.reduced_cost(p, column) < -1e-4
             end
         end
 
@@ -158,6 +258,15 @@ end
         p = BPC.PricingProblem(w, 100, BPC.conflict_bits(8, pairs), pairs, π, Vector{Int}[], Float64[])
         min_cost, columns, _ = BPC.price_labeling(p, test_options())
         @test min_cost ≈ -1 && !isempty(columns)
+
+        # no item with a positive dual
+        p = BPC.PricingProblem(w, 100, BPC.conflict_bits(8, pairs), pairs, zeros(8), Vector{Int}[], Float64[])
+        @test BPC.price_labeling(p, test_options()) == (Inf, Vector{Int}[], true)
+
+        # time limit
+        p = random_pricing_problem(MersenneTwister(1))
+        _, _, complete = BPC.price_labeling(p, test_options(deadline=time() - 1))
+        @test !complete
     end
 
     @testset "MIP pricing" begin
@@ -256,8 +365,9 @@ end
 
         # random instances against the compact model, with several settings
         rng = MersenneTwister(3)
-        settings = [(;), (max_iter=1,), (cut_rounds=0,), (run_ffd=false,), (pricing=:mip,)]
-        for k in 1:40
+        settings = [(;), (max_iter=1,), (cut_rounds=0,), (run_ffd=false, root_heuristic=false), (pricing=:mip,),
+            (heuristic_pricing=0, max_columns=1), (rounding=false,), (heuristic_pricing=1, max_columns=2, root_mip_time=5)]
+        for k in 1:48
             inst = random_instance(rng, 8:16, 20:45, [0.0, 0.1, 0.3, 0.5])
             result = quiet_solve(inst; settings[mod1(k, length(settings))]...)
             @test is_optimal(result) && result.number_of_bins == compact_optimum(inst)
@@ -267,6 +377,22 @@ end
         # same result twice
         a, b = quiet_solve(inst), quiet_solve(inst)
         @test a.bins == b.bins && a.nodes == b.nodes && a.columns == b.columns
+
+        # node limit: the root only
+        inst = read_instance(joinpath(TEST_INSTANCES, "BPWC_0_6_8.txt"))
+        result = quiet_solve(inst; node_limit=1, root_mip_time=10)
+        @test result.nodes == 1 && result.status in (:node_limit, :optimal)
+        @test 12 <= result.lower_bound <= 13 <= result.number_of_bins
+        @test result.root.heuristic_bins >= result.root.upper_bound == result.number_of_bins
+        @test isempty(verify_solution(inst, result.bins))
+
+        # a failed master LP leaves the search incomplete, with a feasible solution
+        failing = optimizer_with_attributes(OPTIMIZER, "simplex_iteration_limit" => 0, "presolve" => "off")
+        log = IOBuffer()
+        result = solve_bpc(inst; optimizer=failing, log_io=log)
+        @test occursin("master LP failed: ITERATION_LIMIT", String(take!(log)))
+        @test result.status == :incomplete && !is_optimal(result)
+        @test result.lower_bound <= result.number_of_bins && isempty(verify_solution(inst, result.bins))
 
         # time limit
         result = quiet_solve(inst; time_limit=0)
@@ -286,6 +412,8 @@ end
         @test_throws ArgumentError quiet_solve(Instance("x", [11], 10, Vector{Int}[]))
         @test_throws ArgumentError quiet_solve(Instance("x", [1, 2], 10, [[1, 1]]))
         @test_throws ArgumentError quiet_solve(toy; pricing=:other)
+        @test_throws ArgumentError quiet_solve(toy; max_columns=-1)
+        @test_throws ArgumentError quiet_solve(toy; no_such_option=1)
         @test quiet_solve(Instance("empty", Int[], 10, Vector{Int}[])).number_of_bins == 0
     end
 end

@@ -13,9 +13,10 @@ module BinPackingConflicts
 
 using JuMP
 using Printf
+using Random: Xoshiro
 
 export Instance, read_instance, write_instance, verify_solution
-export solve_bpc, BPCResult, RootStatistics, is_optimal
+export solve_bpc, BPCResult, RootStatistics, is_optimal, heuristic_solution
 
 include("instance.jl")
 include("options.jl")

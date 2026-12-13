@@ -87,7 +87,7 @@ duals(refs) = isempty(refs) ? Float64[] : Float64[dual(ref) for ref in refs]
 const ACTIVE_DUAL = -1e-9
 
 """
-    column_generation!(master, graph, tree; max_iter) -> (status, z, farley, iterations)
+    column_generation!(master, graph, opt, stats, upper_bound; max_iter) -> (status, z, farley, iterations)
 
 Column generation on `master`: solve the LP, find columns of negative reduced
 cost, add them, repeat. Each iteration first tries the heuristic pricing
@@ -97,15 +97,15 @@ z / (1 - c̄), where z is the LP value and c̄ ≤ 0 the minimum reduced cost.
 Unlike z, it bounds the node before convergence too; `farley` is the best one.
 
 `status` is `:converged` (no column has a negative reduced cost, so z is the
-value of the LP relaxation), `:pruned` (Farley's bound reached the upper
-bound), `:iteration_limit` (after `max_iter` iterations), `:stalled` (the
+value of the LP relaxation), `:pruned` (Farley's bound reached
+`upper_bound`), `:iteration_limit` (after `max_iter` iterations), `:stalled` (the
 pricing found only columns already in the master), `:time_limit`, or
 `:failed` (the LP solver failed). After `:converged`, `:pruned`,
 `:iteration_limit` and `:stalled`, the master holds an optimal solution of its
 LP.
 """
-function column_generation!(master::Master, graph::NodeGraph, tree; max_iter::Int)
-    opt, stats = tree.opt, tree.stats
+function column_generation!(master::Master, graph::NodeGraph, opt::Options, stats::Statistics, upper_bound::Int;
+                            max_iter::Int)
     farley = -Inf
     iterations = 0
     while true
@@ -138,7 +138,7 @@ function column_generation!(master::Master, graph::NodeGraph, tree; max_iter::In
         farley = max(farley, z / (1 - reduced))
         log_line(opt, 3, @sprintf("      iteration %d: LP %.6f, minimum reduced cost %.6f, Farley bound %.6f, %d columns",
             iterations + 1, z, reduced, farley, length(columns)))
-        ceil(Int, farley - opt.epsilon) >= tree.upper_bound &&
+        ceil(Int, farley - opt.epsilon) >= upper_bound &&
             return (status=:pruned, z=z, farley=farley, iterations=iterations)
         min_cost >= -opt.epsilon && return (status=:converged, z=z, farley=farley, iterations=iterations)
 

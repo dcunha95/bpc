@@ -193,6 +193,21 @@ end
         end
     end
 
+    @testset "residual problem of a dive" begin
+        weights = [4, 5, 6, 3, 2]
+        conflicts = [(1, 2), (2, 4), (3, 5)]
+        node = BPC.Node(1, 0, 0, collect(1:5), weights, conflicts, Vector{Int}[], Vector{Int}[], 0, "root")
+        graph = BPC.NodeGraph(node, 10)
+        left = BitVector([0, 1, 1, 1, 1]) # item 1 is packed
+        pool = [[1, 3], [2, 5], [4, 5], [1, 4, 5], [2]]
+        rest, sub, master = BPC.residual_problem(node, graph, left, pool, test_options())
+        @test rest == [2, 3, 4, 5]
+        @test sub.weights == [5, 6, 3, 2] && sub.capacity == 10
+        @test sub.pairs == [(1, 3), (2, 4)] # (2, 4) and (3, 5) renumbered; (1, 2) is gone
+        # [1, 3] -> [3] -> [2]; [1, 4, 5] -> [4, 5] -> [3, 4], a repeat of [4, 5]
+        @test sort(master.columns) == [[1], [1, 4], [2], [3, 4]]
+    end
+
     @testset "completion bounds" begin
         rng = MersenneTwister(13)
         for _ in 1:300
@@ -366,7 +381,8 @@ end
         # random instances against the compact model, with several settings
         rng = MersenneTwister(3)
         settings = [(;), (max_iter=1,), (cut_rounds=0,), (run_ffd=false, root_heuristic=false), (pricing=:mip,),
-            (heuristic_pricing=0, max_columns=1), (rounding=false,), (heuristic_pricing=1, max_columns=2, root_mip_time=5)]
+            (heuristic_pricing=0, max_columns=1, diving=false), (rounding=false, dive_discrepancies=1, dive_depth=2),
+            (heuristic_pricing=1, max_columns=2, root_mip_time=5)]
         for k in 1:48
             inst = random_instance(rng, 8:16, 20:45, [0.0, 0.1, 0.3, 0.5])
             result = quiet_solve(inst; settings[mod1(k, length(settings))]...)

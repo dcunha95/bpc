@@ -51,7 +51,8 @@ end
 const SOLVE_DEFAULTS = Dict{String,Any}(
     "time-limit" => 600.0, "node-limit" => Inf, "pricing" => "labeling", "max-iter" => 10_000,
     "max-columns" => 0, "heuristic-pricing" => 30, "cut-rounds" => 10, "cuts-per-round" => 10,
-    "root-heuristic" => true, "restarts" => 200, "rounding" => true, "root-mip-time" => 0.0)
+    "root-heuristic" => true, "restarts" => 200, "rounding" => true, "diving" => true,
+    "dive-discrepancies" => 0, "dive-depth" => 0, "root-mip-time" => 0.0)
 
 const SOLVE_USAGE = """
   --time-limit SEC        time limit in seconds (default 600)
@@ -65,6 +66,9 @@ const SOLVE_USAGE = """
   --root-heuristic BOOL   constructive heuristic at the root (default true)
   --restarts N            random restarts of the root heuristic (default 200)
   --rounding BOOL         rounding of the LP solution of each node (default true)
+  --diving BOOL           diving heuristic at the root (default true)
+  --dive-discrepancies N  discrepancies of the limited discrepancy search of the diving (default 0)
+  --dive-depth N          steps of a dive where discrepancies are allowed (default 0)
   --root-mip-time SEC     time limit of the restricted master MIP at the root (default 0: none)
 """
 
@@ -75,7 +79,8 @@ function solve_keywords(options)
         max_iter=options["max-iter"], max_columns=options["max-columns"],
         heuristic_pricing=options["heuristic-pricing"], cut_rounds=options["cut-rounds"],
         cuts_per_round=options["cuts-per-round"], root_heuristic=options["root-heuristic"],
-        heuristic_restarts=options["restarts"], rounding=options["rounding"],
+        heuristic_restarts=options["restarts"], rounding=options["rounding"], diving=options["diving"],
+        dive_discrepancies=options["dive-discrepancies"], dive_depth=options["dive-depth"],
         root_mip_time=options["root-mip-time"])
 end
 

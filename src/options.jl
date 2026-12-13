@@ -14,6 +14,9 @@ Base.@kwdef struct Options
     root_heuristic::Bool = true
     heuristic_restarts::Int = 200
     rounding::Bool = true
+    diving::Bool = true
+    dive_discrepancies::Int = 0
+    dive_depth::Int = 0
     root_mip_time::Float64 = 0.0
     node_limit::Float64 = Inf
     pricing::Symbol = :labeling
@@ -31,7 +34,8 @@ function check_options(opt::Options)
     opt.epsilon > 0 || throw(ArgumentError("epsilon must be positive"))
     opt.max_iter >= 1 || throw(ArgumentError("max_iter must be positive"))
     opt.node_limit >= 1 || throw(ArgumentError("node_limit must be positive"))
-    for name in (:max_columns, :heuristic_pricing, :heuristic_restarts, :root_mip_time, :cut_rounds, :cuts_per_round)
+    for name in (:max_columns, :heuristic_pricing, :heuristic_restarts, :root_mip_time, :cut_rounds, :cuts_per_round,
+                 :dive_discrepancies, :dive_depth)
         getfield(opt, name) >= 0 || throw(ArgumentError("$(name) must be nonnegative"))
     end
     return opt

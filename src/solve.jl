@@ -36,6 +36,13 @@ Solve a bin packing problem with conflicts by branch-cut-and-price; see
 - `root_heuristic::Bool = true`: run [`heuristic_solution`](@ref) at the root,
   with `heuristic_restarts::Integer = 200` random restarts.
 - `rounding::Bool = true`: round the LP solution of each node into a solution.
+- `diving::Bool = true`: run the diving heuristic after the LP of the root:
+  fix the column of largest value, solve the LP of the items left by column
+  generation, and repeat until every item is packed.
+- `dive_discrepancies::Integer = 0`, `dive_depth::Integer = 0`: with
+  `dive_discrepancies = d > 0`, the diving is a limited discrepancy search,
+  which also fixes the columns of the 2nd to (d + 1)-th largest value in the
+  first `dive_depth` steps, in up to d steps of each dive.
 - `root_mip_time::Real = 0`: time limit in seconds of the restricted master
   heuristic at the root: the master over its columns, solved as a MIP by
   `optimizer` for a solution better than the best known; 0 turns it off. It
@@ -165,11 +172,12 @@ function process_node!(tree::Tree, node::Node)
     max_iter = opt.max_iter
     rounds = 0
     root_mip = node.id == 1 && opt.root_mip_time > 0 # the restricted master heuristic is still to run
+    dive = node.id == 1 && opt.diving                 # the diving heuristic is still to run
     while true
         # column generation, then rounds of cuts while they are violated
         local cg
         while true
-            cg = column_generation!(master, graph, tree; max_iter=max_iter)
+            cg = column_generation!(master, graph, opt, stats, tree.upper_bound; max_iter=max_iter)
             if cg.status == :time_limit
                 finish_node!(tree, node, master, NaN, "time limit")
                 return :time_limit
@@ -215,8 +223,16 @@ function process_node!(tree::Tree, node::Node)
                 limit, opt)
             log_line(opt, 2, @sprintf("  restricted master MIP: %s, %.2f s",
                 bins === nothing ? "no better solution" : "$(length(bins)) bins", seconds))
-            bins === nothing ||
-                improve!(tree, node, integer_solution(bins, ones(length(bins)), node.weights, 0.5), "restricted master MIP")
+            if bins !== nothing
+                bins = integer_solution(bins, ones(length(bins)), node.weights, 0.5)
+                improve!(tree, node, bins, "restricted master MIP")
+            end
+        end
+        if dive && node.lower_bound < tree.upper_bound
+            dive = false
+            seconds = @elapsed improved = dive!(tree, node, master, graph)
+            result = improved ? "$(tree.upper_bound) bins" : "no better solution"
+            log_line(opt, 2, @sprintf("  diving: %s, %.2f s", result, seconds))
         end
         if node.lower_bound >= tree.upper_bound
             finish_node!(tree, node, master, cg.z, "pruned by bound")

@@ -35,10 +35,13 @@ items in conflict share a bin.
   (`heuristic_solution`): the best of first-fit decreasing, first fit by
   surrogate weights that add the number of conflicts of each item, a
   DSatur-like rule (Brélaz, 1979) and randomized best-fit restarts, improved
-  by a local search that empties bins. At each node: first-fit decreasing, and
-  the rounding of the LP solution. Optionally (`root_mip_time`), the
-  restricted master heuristic (Joncour et al., 2010) solves the master of the
-  root over its columns as a MIP, for a solution better than the best known.
+  by a local search that empties bins. After the root LP, a diving heuristic
+  (Sadykov et al., 2019) fixes the column of largest value, solves the LP of
+  the items left by column generation, and repeats until every item is packed.
+  At each node: first-fit decreasing, and the rounding of the LP solution.
+  Optionally (`root_mip_time`), the restricted master heuristic (Joncour et
+  al., 2010) solves the master of the root over its columns as a MIP, for a
+  solution better than the best known.
 
 ## Installation
 
@@ -124,13 +127,13 @@ generation rounds and cuts of each node):
 ```
 Branch-cut-and-price for Instance("BPWC_0_6_8": 60 items, capacity 10000, 1062 conflicts), labeling pricing, 1 thread(s)
    node  depth  items  node LB | global LB     UB |  columns   cuts      time  result
-      1      0     60       12 |        12     15 |      597     35      0.04  branch on items 45 and 55
-      2      1     59       12 |        12     15 |      202     32      0.30  branch on items 20 and 42
-      4      2     58       12 |        12     15 |      230     35      0.32  branch on items 8 and 17
+      1      0     60       12 |        12     13 |      597     35      0.09  branch on items 45 and 55
+      2      1     59       12 |        12     13 |      202     32      0.38  branch on items 20 and 42
+      4      2     58       12 |        12     13 |      230     35      0.40  branch on items 8 and 17
 ...
-     27      3     60       13 |        12     13 |      230     20      0.62  pruned by bound
-     29      5     59       13 |        13     13 |      200     29      0.63  pruned by bound
-optimal: 13 bins, lower bound 13, 26 nodes, 0.63 s
+     21      3     60       13 |        12     13 |      230     20      0.69  pruned by bound
+     23      5     59       13 |        13     13 |      200     29      0.70  pruned by bound
+optimal: 13 bins, lower bound 13, 23 nodes, 0.70 s
 ```
 
 ## Repository layout
@@ -183,3 +186,6 @@ MIT License, see [LICENSE](LICENSE). To cite this software, see
   269–280. North-Holland.
 - Sadykov, R., Vanderbeck, F. (2013). Bin packing with conflicts: a generic
   branch-and-price algorithm. *INFORMS Journal on Computing*, 25(2), 244–255.
+- Sadykov, R., Vanderbeck, F., Pessoa, A., Tahiri, I., Uchoa, E. (2019).
+  Primal heuristics for branch and price: the assets of diving methods.
+  *INFORMS Journal on Computing*, 31(2), 251–267.

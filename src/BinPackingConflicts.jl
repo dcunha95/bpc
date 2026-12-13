@@ -28,5 +28,6 @@ include("cuts.jl")
 include("master.jl")
 include("branching.jl")
 include("solve.jl")
+include("diving.jl")
 
 end # module

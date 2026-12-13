@@ -147,7 +147,7 @@ optimal: 13 bins, lower bound 13, 71 nodes, 0.59 s
 src/        the BinPackingConflicts package
 scripts/    command-line scripts and their environment
 test/       test suite (runs with HiGHS)
-instances/  instance format and test instances
+instances/  instance format, test and synthetic instances
 results/    benchmark results and their analysis
 ```
 

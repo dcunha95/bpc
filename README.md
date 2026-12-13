@@ -24,6 +24,10 @@ items in conflict share a bin.
   also be solved as a MIP, to check the labelling (`pricing = :mip`).
 - **Cuts**: subset-row inequalities on triplets of items (Jepsen et al., 2008),
   separated from the pairs of items that share columns in the LP solution.
+  They make the pricing harder, all the more when bins hold many items, so by
+  default (`cuts = :adaptive`) a node stops separating them when they cannot
+  raise its bound, and the tree keeps them only if they raised the bound of
+  the root; `cuts = :on` always separates them, and `cuts = :off` never.
 - **Bounds**: ⌈Σw/W⌉, the L2 bound of Martello and Toth (1990), the LP bound
   when column generation converges, and Farley's (1990) bound before that,
   which can prune a node early.
@@ -128,13 +132,13 @@ generation rounds and cuts of each node):
 ```
 Branch-cut-and-price for Instance("BPWC_0_6_8": 60 items, capacity 10000, 1062 conflicts), labeling pricing, 1 thread(s)
    node  depth  items  node LB | global LB     UB |  columns   cuts      time  result
-      1      0     60       12 |        12     13 |      597     35      0.07  branch on items 45 and 55
-      2      1     59       12 |        12     13 |      173     32      0.34  branch on items 20 and 42
-      4      2     58       12 |        12     13 |      218     36      0.35  branch on items 8 and 17
+      1      0     60       12 |        12     13 |      590     20      0.06  branch on items 45 and 55
+      2      1     59       12 |        12     13 |      163      0      0.30  branch on items 27 and 37
+      4      2     58       12 |        12     13 |      162      0      0.31  branch on items 12 and 34
 ...
-     21      3     60       13 |        12     13 |      194     20      0.52  pruned by bound
-     23      5     59       13 |        13     13 |      152     29      0.52  pruned by bound
-optimal: 13 bins, lower bound 13, 23 nodes, 0.52 s
+     70      7     59       13 |        12     13 |      169      0      0.59  pruned by bound
+     71      7     60       13 |        13     13 |      178      0      0.59  pruned by bound
+optimal: 13 bins, lower bound 13, 71 nodes, 0.59 s
 ```
 
 ## Repository layout
@@ -201,8 +205,9 @@ The other components are standard techniques without a single source: the
 labelling with one bucket per last item and its dominance rule, the heuristic
 pricing with few labels per bucket, the selection of the cheapest columns,
 the randomized best-fit restarts, the local search that empties bins, the
-rounding of LP solutions, and the columns of small reduced cost passed to the
-children of a node.
+rounding of LP solutions, the columns of small reduced cost passed to the
+children of a node, and the rule that stops separating cuts when they cannot
+raise the bound.
 
 ## References
 

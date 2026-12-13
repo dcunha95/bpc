@@ -21,6 +21,7 @@ Base.@kwdef struct Options
     root_mip_time::Float64 = 0.0
     node_limit::Float64 = Inf
     pricing::Symbol = :labeling
+    cuts::Symbol = :adaptive
     cut_rounds::Int = 10
     cuts_per_round::Int = 10
     start::Float64 = time()        # `time()` when the solve started
@@ -32,6 +33,7 @@ const SOLVE_KEYWORDS = setdiff(fieldnames(Options), (:optimizer, :io, :start, :d
 
 function check_options(opt::Options)
     opt.pricing in (:labeling, :mip) || throw(ArgumentError("pricing must be :labeling or :mip, not :$(opt.pricing)"))
+    opt.cuts in (:adaptive, :on, :off) || throw(ArgumentError("cuts must be :adaptive, :on or :off, not :$(opt.cuts)"))
     opt.epsilon > 0 || throw(ArgumentError("epsilon must be positive"))
     opt.max_iter >= 1 || throw(ArgumentError("max_iter must be positive"))
     opt.node_limit >= 1 || throw(ArgumentError("node_limit must be positive"))

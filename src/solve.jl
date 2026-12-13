@@ -29,8 +29,15 @@ Solve a bin packing problem with conflicts by branch-cut-and-price; see
   pricing, which runs before the exact pricing; 0 turns it off.
 - `pricing::Symbol = :labeling`: exact pricing algorithm, `:labeling` or `:mip`
   (a MIP solved by `optimizer`, to check the labelling).
-- `cut_rounds::Integer = 10`, `cuts_per_round::Integer = 10`: rounds of
-  subset-row cuts per node and cuts per round; 0 disables the cuts.
+- `cuts::Symbol = :adaptive`: subset-row cuts. `:on` separates up to
+  `cut_rounds` rounds of up to `cuts_per_round` cuts at every node, and the
+  children inherit the cuts in use; `:off` separates none. `:adaptive` stops
+  the rounds of a node when, at the gain of the last round, the rounds left
+  could not take the LP value past the next integer, and separates in the rest
+  of the tree only if the cuts raised the lower bound of the root: they rarely
+  do when bins hold many items, and then they slow the pricing down.
+- `cut_rounds::Integer = 10`, `cuts_per_round::Integer = 10`: the most rounds
+  of subset-row cuts per node and cuts per round; 0 disables the cuts.
 - `run_ffd::Bool = true`: start each node from the first-fit-decreasing
   heuristic, rather than from one bin per item.
 - `root_heuristic::Bool = true`: run [`heuristic_solution`](@ref) at the root,
@@ -85,6 +92,7 @@ mutable struct Tree
     upper_bound::Int
     unresolved::Int                 # smallest lower bound of the nodes that could not be branched on
     next_id::Int
+    separating::Bool                # whether the nodes separate subset-row cuts
 end
 
 "Global lower bound: the smallest lower bound of the open nodes and `current`, at most the upper bound"
@@ -102,7 +110,8 @@ function search(inst::Instance, opt::Options)
     stats = Statistics()
     conflicts = sort!(unique!([minmax(pair[1], pair[2]) for pair in inst.conflicts]))
     root = Node(1, 0, 0, collect(1:n), copy(inst.weights), conflicts, Vector{Int}[], Vector{Int}[], 0, "root")
-    tree = Tree(inst, opt, stats, n == 0 ? Node[] : [root], [[j] for j in 1:n], n, typemax(Int), 1)
+    separating = opt.cuts != :off && opt.cut_rounds > 0 && opt.cuts_per_round > 0
+    tree = Tree(inst, opt, stats, n == 0 ? Node[] : [root], [[j] for j in 1:n], n, typemax(Int), 1, separating)
     log_line(opt, 1, "Branch-cut-and-price for $(inst), $(opt.pricing) pricing, $(Threads.nthreads()) thread(s)")
     log_line(opt, 1, "   node  depth  items  node LB | global LB     UB |  columns   cuts      time  result")
 
@@ -174,6 +183,8 @@ function process_node!(tree::Tree, node::Node)
     master = Master(n, vcat(node.columns, start), node.cuts, opt)
     max_iter = opt.max_iter
     rounds = 0
+    z_before_round = NaN     # LP value before the last round of cuts
+    bound_before_cuts = 0    # lower bound of the node before the first round of cuts
     root_mip = node.id == 1 && opt.root_mip_time > 0 # the restricted master heuristic is still to run
     dive = node.id == 1 && opt.diving                 # the diving heuristic is still to run
     while true
@@ -202,7 +213,15 @@ function process_node!(tree::Tree, node::Node)
                 finish_node!(tree, node, master, cg.z, "pruned by bound")
                 return :pruned
             end
-            (cg.status == :converged && rounds < opt.cut_rounds && length(master.cuts) < 10n) || break
+            cg.status == :converged || break
+            rounds == 0 && (bound_before_cuts = node.lower_bound)
+            rounds_left = opt.cut_rounds - rounds
+            if rounds > 0 && opt.cuts == :adaptive && !cuts_may_pay(cg.z, z_before_round, rounds_left, opt.epsilon)
+                log_line(opt, 2, "  no more rounds of cuts: they gain too little")
+                break
+            end
+            (tree.separating && rounds < opt.cut_rounds && length(master.cuts) < 10n) || break
+            z_before_round = cg.z
             cuts = separate_cuts(master.columns, value.(master.λ), n, master.cuts, opt.cuts_per_round, opt.epsilon)
             isempty(cuts) && break
             foreach(cut -> add_cut!(master, cut), cuts)
@@ -213,6 +232,11 @@ function process_node!(tree::Tree, node::Node)
                 stats.root.cut_rounds = rounds
             end
             log_line(opt, 2, "  round $(rounds) of cuts: $(length(cuts)) subset-row cuts")
+        end
+        cuts_failed = node.id == 1 && opt.cuts == :adaptive && rounds > 0 && node.lower_bound <= bound_before_cuts
+        if cuts_failed && tree.separating
+            tree.separating = false
+            log_line(opt, 2, "  the cuts did not raise the lower bound of the root: no cuts in the rest of the search")
         end
 
         λ = value.(master.λ)
@@ -267,6 +291,18 @@ function process_node!(tree::Tree, node::Node)
 end
 
 """
+    cuts_may_pay(z, z_before, rounds_left, epsilon)
+
+Whether more rounds of cuts may raise the lower bound ⌈z - ε⌉ of a node, whose
+LP value went from `z_before` to `z` in the last round: at that gain, the
+`rounds_left` rounds left must take z past ⌈z - ε⌉ + ε.
+"""
+function cuts_may_pay(z, z_before, rounds_left, epsilon)
+    distance = ceil(z - epsilon) + epsilon - z
+    return (z - z_before) * rounds_left > distance
+end
+
+"""
 Bins of the columns with λ_q > `threshold` (an integral LP solution, or a
 rounding). An item held by several of them stays in the lightest one only.
 """
@@ -306,7 +342,7 @@ function branch!(tree::Tree, node::Node, master::Master, λ, pair, z)
     rc = JuMP.reduced_cost.(master.λ) # not the `reduced_cost` of the pricing
     in_use = [master.columns[q] for q in eachindex(λ) if λ[q] > epsilon || rc[q] <= threshold]
     σ = duals(master.cut_refs)
-    cuts_in_use = [master.cuts[c] for c in eachindex(σ) if σ[c] < -epsilon]
+    cuts_in_use = tree.separating ? [master.cuts[c] for c in eachindex(σ) if σ[c] < -epsilon] : Vector{Int}[]
     same = same_bin_child(node, i, j, in_use, cuts_in_use, tree.next_id + 1, tree.instance.capacity)
     different = different_bins_child(node, i, j, in_use, cuts_in_use, tree.next_id + 2)
     tree.next_id += 2

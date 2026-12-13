@@ -343,6 +343,15 @@ end
         end
     end
 
+    @testset "adaptive cuts" begin
+        # BPWC_0_6_8 at the root: rounds raise the LP from 11.696 to 11.766, then to 11.779
+        @test BPC.cuts_may_pay(11.766, 11.696, 9, 1e-4)  # 0.07 per round, 9 rounds left: 12 is in reach
+        @test !BPC.cuts_may_pay(11.779, 11.766, 8, 1e-4) # 0.013 per round: 12 is out of reach
+        @test !BPC.cuts_may_pay(1.59, 1.59, 9, 1e-4)     # no gain
+        @test BPC.cuts_may_pay(11.999, 11.99, 1, 1e-4)   # close to the next integer
+        @test !BPC.cuts_may_pay(11.999, 11.99, 0, 1e-4)  # no round left
+    end
+
     @testset "Ryan-Foster branching" begin
         # x_12 = 1/2: items 1 and 2 share a bin in half of the solution
         columns = [[1, 2], [3, 4], [1, 3], [2, 4], [5]]
@@ -402,10 +411,10 @@ end
         # random instances against the compact model, with several settings
         rng = MersenneTwister(3)
         settings = [(;), (max_iter=1,), (cut_rounds=0, inherited_reduced_cost=-1), (run_ffd=false, root_heuristic=false),
-            (pricing=:mip,),
+            (pricing=:mip,), (cuts=:on,), (cuts=:off,),
             (heuristic_pricing=0, max_columns=1, diving=false), (rounding=false, dive_discrepancies=1, dive_depth=2),
             (heuristic_pricing=1, max_columns=2, root_mip_time=5)]
-        for k in 1:48
+        for k in 1:60
             inst = random_instance(rng, 8:16, 20:45, [0.0, 0.1, 0.3, 0.5])
             result = quiet_solve(inst; settings[mod1(k, length(settings))]...)
             @test is_optimal(result) && result.number_of_bins == compact_optimum(inst)
@@ -415,6 +424,13 @@ end
         # same result twice
         a, b = quiet_solve(inst), quiet_solve(inst)
         @test a.bins == b.bins && a.nodes == b.nodes && a.columns == b.columns
+
+        # many items per bin (21 items, about 15 per bin): with the cuts always on, the pricing slowed
+        # down so much that the root did not finish in 30 s
+        weights = [10, 10, 10, 8, 6, 5, 10, 8, 8, 7, 4, 6, 3, 6, 10, 8, 11, 11, 5, 7, 6]
+        result = quiet_solve(Instance("big bins", weights, 100, Vector{Int}[]); run_ffd=false, root_heuristic=false,
+            diving=false, time_limit=60)
+        @test is_optimal(result) && result.number_of_bins == 2
 
         # node limit: the root only
         inst = read_instance(joinpath(TEST_INSTANCES, "BPWC_0_6_8.txt"))
@@ -451,6 +467,7 @@ end
         @test_throws ArgumentError quiet_solve(Instance("x", [1, 2], 10, [[1, 1]]))
         @test_throws ArgumentError quiet_solve(toy; pricing=:other)
         @test_throws ArgumentError quiet_solve(toy; max_columns=-1)
+        @test_throws ArgumentError quiet_solve(toy; cuts=:sometimes)
         @test_throws ArgumentError quiet_solve(toy; no_such_option=1)
         @test quiet_solve(Instance("empty", Int[], 10, Vector{Int}[])).number_of_bins == 0
     end

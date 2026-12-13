@@ -157,10 +157,57 @@ julia --project -e 'import Pkg; Pkg.test()'
 MIT License, see [LICENSE](LICENSE). To cite this software, see
 [CITATION.cff](CITATION.cff).
 
+## Techniques from the literature
+
+The published techniques that the code uses, where they are, and their
+sources (see [References](#references)):
+
+- **Set-covering master and column generation** (Gilmore and Gomory, 1961),
+  in the branch-and-price scheme for the BPPC of Elhedhli et al. (2011) and
+  Sadykov and Vanderbeck (2013): the master selects bins that cover every
+  item, and the pricing, a knapsack problem with conflicts, generates the
+  bins. `src/master.jl`
+- **Farley's bound** (Farley, 1990): z / (1 - c̄) bounds a node during column
+  generation, so that it can be pruned before the LP converges.
+  `src/master.jl`
+- **Fractional knapsack bound** (Dantzig, 1957): the labelling pricing extends
+  a partial bin only if the LP relaxation of the knapsack over the items that
+  can still join it shows that it may lead to one of the cheapest columns.
+  `src/pricing.jl`
+- **Subset-row cuts** (Jepsen et al., 2008): cuts on triplets of items; the
+  dominance rule of the labelling accounts for their duals. `src/cuts.jl`,
+  `src/pricing.jl`
+- **Ryan-Foster branching** (Ryan and Foster, 1981): on a pair of items, which
+  are merged in one child and in conflict in the other, so the pricing
+  problem keeps its structure. `src/branching.jl`
+- **Lower bounds L1 and L2** (Martello and Toth, 1990). `src/bounds.jl`
+- **First-fit decreasing with conflicts** (Johnson, 1974; Gendreau et al.,
+  2004): an item never joins a bin that holds an item in conflict with it.
+  `src/heuristics.jl`
+- **Orderings by weight and number of conflicts** (after Muritiba et al.,
+  2010): first fit in decreasing order of w_i/W + α d_i/(n - 1), for several
+  α, where d_i is the number of conflicts of item i. `src/heuristics.jl`
+- **DSatur rule** (Brélaz, 1979), from graph coloring: the next item is the
+  one that fits in the fewest open bins. `src/heuristics.jl`
+- **Restricted master heuristic** (Joncour et al., 2010): the master of the
+  root over its columns, solved as a MIP (off by default). `src/heuristics.jl`
+- **Diving with column generation and limited discrepancy search** (Joncour
+  et al., 2010; Sadykov et al., 2019): fix the column of largest value,
+  re-solve the LP of the items left by column generation, and repeat; with
+  discrepancies, other columns are tried in the first steps. `src/diving.jl`
+
+The other components are standard techniques without a single source: the
+labelling with one bucket per last item and its dominance rule, the heuristic
+pricing with few labels per bucket, the selection of the cheapest columns,
+the randomized best-fit restarts, the local search that empties bins, and the
+rounding of LP solutions.
+
 ## References
 
 - Brélaz, D. (1979). New methods to color the vertices of a graph.
   *Communications of the ACM*, 22(4), 251–256.
+- Dantzig, G. B. (1957). Discrete-variable extremum problems. *Operations
+  Research*, 5(2), 266–288.
 - Elhedhli, S., Li, L., Gzara, M., Naoum-Sawaya, J. (2011). A branch-and-price
   algorithm for the bin packing problem with conflicts. *INFORMS Journal on
   Computing*, 23(3), 404–415.
@@ -170,9 +217,13 @@ MIT License, see [LICENSE](LICENSE). To cite this software, see
 - Gendreau, M., Laporte, G., Semet, F. (2004). Heuristics and lower bounds for
   the bin packing problem with conflicts. *Computers & Operations Research*,
   31(3), 347–358.
+- Gilmore, P. C., Gomory, R. E. (1961). A linear programming approach to the
+  cutting-stock problem. *Operations Research*, 9(6), 849–859.
 - Jepsen, M., Petersen, B., Spoorendonk, S., Pisinger, D. (2008). Subset-row
   inequalities applied to the vehicle-routing problem with time windows.
   *Operations Research*, 56(2), 497–511.
+- Johnson, D. S. (1974). Fast algorithms for bin packing. *Journal of
+  Computer and System Sciences*, 8(3), 272–314.
 - Joncour, C., Michel, S., Sadykov, R., Sverdlov, D., Vanderbeck, F. (2010).
   Column generation based primal heuristics. *Electronic Notes in Discrete
   Mathematics*, 36, 695–702.

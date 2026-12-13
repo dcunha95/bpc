@@ -30,7 +30,8 @@ items in conflict share a bin.
 - **Branching**: Ryan and Foster (1981) branching on two items whose
   "together" value is fractional. The "same bin" child merges the two items,
   and the "different bins" child adds a conflict between them, so the pricing
-  problem keeps its structure in every node.
+  problem keeps its structure in every node. The children inherit the
+  columns of the parent with a positive value or a small reduced cost.
 - **Heuristics**: at the root, a constructive heuristic
   (`heuristic_solution`): the best of first-fit decreasing, first fit by
   surrogate weights that add the number of conflicts of each item, a
@@ -127,13 +128,13 @@ generation rounds and cuts of each node):
 ```
 Branch-cut-and-price for Instance("BPWC_0_6_8": 60 items, capacity 10000, 1062 conflicts), labeling pricing, 1 thread(s)
    node  depth  items  node LB | global LB     UB |  columns   cuts      time  result
-      1      0     60       12 |        12     13 |      597     35      0.09  branch on items 45 and 55
-      2      1     59       12 |        12     13 |      202     32      0.38  branch on items 20 and 42
-      4      2     58       12 |        12     13 |      230     35      0.40  branch on items 8 and 17
+      1      0     60       12 |        12     13 |      597     35      0.07  branch on items 45 and 55
+      2      1     59       12 |        12     13 |      173     32      0.34  branch on items 20 and 42
+      4      2     58       12 |        12     13 |      218     36      0.35  branch on items 8 and 17
 ...
-     21      3     60       13 |        12     13 |      230     20      0.69  pruned by bound
-     23      5     59       13 |        13     13 |      200     29      0.70  pruned by bound
-optimal: 13 bins, lower bound 13, 23 nodes, 0.70 s
+     21      3     60       13 |        12     13 |      194     20      0.52  pruned by bound
+     23      5     59       13 |        13     13 |      152     29      0.52  pruned by bound
+optimal: 13 bins, lower bound 13, 23 nodes, 0.52 s
 ```
 
 ## Repository layout
@@ -199,8 +200,9 @@ sources (see [References](#references)):
 The other components are standard techniques without a single source: the
 labelling with one bucket per last item and its dominance rule, the heuristic
 pricing with few labels per bucket, the selection of the cheapest columns,
-the randomized best-fit restarts, the local search that empties bins, and the
-rounding of LP solutions.
+the randomized best-fit restarts, the local search that empties bins, the
+rounding of LP solutions, and the columns of small reduced cost passed to the
+children of a node.
 
 ## References
 

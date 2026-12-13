@@ -35,6 +35,9 @@ Solve a bin packing problem with conflicts by branch-cut-and-price; see
   heuristic, rather than from one bin per item.
 - `root_heuristic::Bool = true`: run [`heuristic_solution`](@ref) at the root,
   with `heuristic_restarts::Integer = 200` random restarts.
+- `inherited_reduced_cost::Real = 0.05`: the children of a node inherit its
+  columns of positive value and those of reduced cost at most this value (a
+  negative value keeps only the former).
 - `rounding::Bool = true`: round the LP solution of each node into a solution.
 - `diving::Bool = true`: run the diving heuristic after the LP of the root:
   fix the column of largest value, solve the LP of the items left by column
@@ -200,7 +203,7 @@ function process_node!(tree::Tree, node::Node)
                 return :pruned
             end
             (cg.status == :converged && rounds < opt.cut_rounds && length(master.cuts) < 10n) || break
-            cuts = separate_cuts(master.columns, value.(master.λ), n, Set(master.cuts), opt.cuts_per_round, opt.epsilon)
+            cuts = separate_cuts(master.columns, value.(master.λ), n, master.cuts, opt.cuts_per_round, opt.epsilon)
             isempty(cuts) && break
             foreach(cut -> add_cut!(master, cut), cuts)
             rounds += 1
@@ -292,11 +295,16 @@ function improve!(tree::Tree, node::Node, bins, source::AbstractString)
     return true
 end
 
-"Creates the two children of `node` for the branching pair"
+"""
+Creates the two children of `node` for the branching pair. They inherit the
+columns of positive value and those of reduced cost at most
+`opt.inherited_reduced_cost`, which are likely to be useful there too.
+"""
 function branch!(tree::Tree, node::Node, master::Master, λ, pair, z)
     i, j = pair
-    epsilon = tree.opt.epsilon
-    in_use = [master.columns[q] for q in eachindex(λ) if λ[q] > epsilon]
+    epsilon, threshold = tree.opt.epsilon, tree.opt.inherited_reduced_cost
+    rc = JuMP.reduced_cost.(master.λ) # not the `reduced_cost` of the pricing
+    in_use = [master.columns[q] for q in eachindex(λ) if λ[q] > epsilon || rc[q] <= threshold]
     σ = duals(master.cut_refs)
     cuts_in_use = [master.cuts[c] for c in eachindex(σ) if σ[c] < -epsilon]
     same = same_bin_child(node, i, j, in_use, cuts_in_use, tree.next_id + 1, tree.instance.capacity)

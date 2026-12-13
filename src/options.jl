@@ -9,6 +9,7 @@ Base.@kwdef struct Options
     epsilon::Float64 = 1e-4
     max_iter::Int = 10_000
     max_columns::Int = 0           # 0: the number of items of the node
+    inherited_reduced_cost::Float64 = 0.05
     heuristic_pricing::Int = 30    # labels per bucket of the heuristic pricing; 0: off
     run_ffd::Bool = true
     root_heuristic::Bool = true

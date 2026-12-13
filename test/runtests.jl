@@ -224,6 +224,27 @@ end
             bound = BPC.conflict_bound(c, t, r, a, b)
             @test brute_force_knapsack(w, π, allowed, r) - 1e-9 <= bound <= BPC.completion_bound(c, t, r) + 1e-9
         end
+        # the conflict bound reads 64 items at a time: same result as a plain loop, across words
+        function loop_bound(c, t, r, a, b)
+            value, free = 0.0, r
+            for s in t+1:length(c.w)
+                w = c.w[s]
+                (w > r || a[s] || b[s]) && continue
+                w <= free || return value + free * c.π[s] / w
+                free -= w
+                value += c.π[s]
+            end
+            return value
+        end
+        for m in vcat([63, 64, 65, 128], rand(rng, 1:200, 300))
+            c = BPC.Completion(rand(rng, 1:40, m), rand(rng, m))
+            t, r = rand(rng, [0, m, rand(rng, 0:m), 63, 64]), rand(rng, 0:200)
+            t = min(t, m)
+            density = rand(rng)
+            a, b = BitVector(rand(rng, m) .< density), BitVector(rand(rng, m) .< density)
+            @test BPC.conflict_bound(c, t, r, a, b) == loop_bound(c, t, r, a, b)
+        end
+
         heap = BPC.SmallestK(3)
         @test BPC.threshold(heap, -0.5) == -0.5
         values = Float64[]
@@ -380,7 +401,8 @@ end
 
         # random instances against the compact model, with several settings
         rng = MersenneTwister(3)
-        settings = [(;), (max_iter=1,), (cut_rounds=0,), (run_ffd=false, root_heuristic=false), (pricing=:mip,),
+        settings = [(;), (max_iter=1,), (cut_rounds=0, inherited_reduced_cost=-1), (run_ffd=false, root_heuristic=false),
+            (pricing=:mip,),
             (heuristic_pricing=0, max_columns=1, diving=false), (rounding=false, dive_discrepancies=1, dive_depth=2),
             (heuristic_pricing=1, max_columns=2, root_mip_time=5)]
         for k in 1:48

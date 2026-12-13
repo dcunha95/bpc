@@ -50,7 +50,8 @@ end
 "Command-line options that set keyword arguments of `solve_bpc`, with their defaults"
 const SOLVE_DEFAULTS = Dict{String,Any}(
     "time-limit" => 600.0, "node-limit" => Inf, "pricing" => "labeling", "max-iter" => 10_000,
-    "max-columns" => 0, "heuristic-pricing" => 30, "cut-rounds" => 10, "cuts-per-round" => 10,
+    "max-columns" => 0, "heuristic-pricing" => 30, "inherited-reduced-cost" => 0.05, "cut-rounds" => 10,
+    "cuts-per-round" => 10,
     "root-heuristic" => true, "restarts" => 200, "rounding" => true, "diving" => true,
     "dive-discrepancies" => 0, "dive-depth" => 0, "root-mip-time" => 0.0)
 
@@ -61,6 +62,8 @@ const SOLVE_USAGE = """
   --max-iter N            column generation iterations of a node before branching (default 10000)
   --max-columns N         columns added per pricing (default 0: the number of items)
   --heuristic-pricing N   labels per bucket of the heuristic pricing (default 30; 0 for none)
+  --inherited-reduced-cost X
+                          children inherit the columns of reduced cost up to X (default 0.05)
   --cut-rounds N          rounds of subset-row cuts per node (default 10; 0 for none)
   --cuts-per-round N      cuts added per round (default 10)
   --root-heuristic BOOL   constructive heuristic at the root (default true)
@@ -77,7 +80,8 @@ function solve_keywords(options)
     options["pricing"] in ("labeling", "mip") || abort("--pricing must be labeling or mip")
     return (time_limit=options["time-limit"], node_limit=options["node-limit"], pricing=Symbol(options["pricing"]),
         max_iter=options["max-iter"], max_columns=options["max-columns"],
-        heuristic_pricing=options["heuristic-pricing"], cut_rounds=options["cut-rounds"],
+        heuristic_pricing=options["heuristic-pricing"], inherited_reduced_cost=options["inherited-reduced-cost"],
+        cut_rounds=options["cut-rounds"],
         cuts_per_round=options["cuts-per-round"], root_heuristic=options["root-heuristic"],
         heuristic_restarts=options["restarts"], rounding=options["rounding"], diving=options["diving"],
         dive_discrepancies=options["dive-discrepancies"], dive_depth=options["dive-depth"],

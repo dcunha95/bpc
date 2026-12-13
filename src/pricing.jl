@@ -185,17 +185,30 @@ end
 
 Like [`completion_bound`](@ref), but over the items after `t` that are in
 neither of the conflict sets `a` and `b` and that weigh at most `r`: the items
-that can still join the bin. Tighter, and linear in the number of items.
+that can still join the bin. Tighter; it reads the conflict sets 64 items at a
+time.
 """
 function conflict_bound(c::Completion, t::Int, r::Int, a::BitVector, b::BitVector)
+    m = length(c.w)
+    t < m || return 0.0
     value = 0.0
     free = r
-    @inbounds for s in t+1:length(c.w)
-        w = c.w[s]
-        (w > r || a[s] || b[s]) && continue
-        w <= free || return value + free * c.π[s] / w
-        free -= w
-        value += c.π[s]
+    ca, cb = a.chunks, b.chunks
+    last_mask = m & 63 == 0 ? ~zero(UInt64) : (one(UInt64) << (m & 63)) - one(UInt64)
+    first_word = (t >> 6) + 1 # the word of item t + 1
+    @inbounds for word in first_word:length(ca)
+        open = ~(ca[word] | cb[word]) # items in conflict with neither
+        word == first_word && (open &= ~((one(UInt64) << (t & 63)) - one(UInt64))) # items after t
+        word == length(ca) && (open &= last_mask)
+        while open != 0
+            s = 64 * (word - 1) + trailing_zeros(open) + 1
+            open &= open - one(UInt64)
+            w = c.w[s]
+            w > r && continue
+            w <= free || return value + free * c.π[s] / w
+            free -= w
+            value += c.π[s]
+        end
     end
     return value
 end
@@ -291,7 +304,6 @@ function extend_into!(bucket, inserted, source, k, sp::SortedProblem, θ, max_la
         for c in sp.cuts_of[k]
             label.parity[c] && (cost -= sp.σ[c]) # |C ∩ bin| becomes even: ⌊|C ∩ bin| / 2⌋ grows by one
         end
-        cost - completion_bound(sp.completion, k, free) < limit || continue
         cost - conflict_bound(sp.completion, k, free, label.conflicts, sp.bits[k]) < limit || continue
         parity = copy(label.parity)
         for c in sp.cuts_of[k]
